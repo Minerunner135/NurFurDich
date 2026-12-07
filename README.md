@@ -30,7 +30,7 @@ PDF viewing and self-rated practice work without an OpenAI API key. Text search 
 
 In **Einstellungen**, enter your OpenAI API key, the model ID, the input and output prices in USD per million tokens, and a monthly budget in USD. Use the current prices for your selected model. The app checks an estimated request cost against the remaining budget before sending. [OpenAI API pricing](https://openai.com/api/pricing/)
 
-Choose separately whether the tutor may receive relevant PDF excerpts and previous chat messages. The key is stored in Windows Credential Manager. Workspace data is stored under `%LOCALAPPDATA%\NurFurDich`. To move a workspace to another PC, export it as a ZIP from **Einstellungen** and restore the ZIP on the other PC.
+Choose separately whether the tutor may receive relevant PDF excerpts and previous chat messages. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/NurFurDich-Daten` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Arbeitsbereiche.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
 
 ### Build from source
 
