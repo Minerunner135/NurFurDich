@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 using Windows.Storage;
 using Windows.Storage.Streams;
 
-namespace NurFurDich;
+namespace JustForYou;
 
 public partial class MainWindow
 {
@@ -32,22 +32,9 @@ public partial class MainWindow
 
     private UIElement Welcome()
     {
-        var content = Column("Bibliothek", "Öffne ein Lehrmittel oder lege einen Arbeitsbereich für dein Modul an.");
-        if (SamplePath is { } sample)
-        {
-            AddRow(content, "Modul 117 · Netzwerkgrundlagen", "Musterlehrmittel aus dem Repository", "Modul 117 öffnen", () =>
-            {
-                if (Busy) return;
-                var existing = store.Data.Workspaces.FirstOrDefault(w => w.Name == "INF_Modul 117");
-                if (existing is not null) { SelectWorkspace(existing); return; }
-                var item = new Workspace { Name = "INF_Modul 117" };
-                store.Data.Workspaces.Add(item);
-                SelectWorkspace(item);
-                Import(item, [sample]);
-            });
-        }
-        AddRow(content, "Eigene Lehrmittel", "Ein Arbeitsbereich bündelt PDFs, Lernziele und Gespräche.", "Arbeitsbereich erstellen", CreateWorkspace);
-        AddRow(content, "Lokale Sicherung", "Einen exportierten Arbeitsbereich als Kopie öffnen.", "ZIP öffnen", RestoreWorkspace);
+        var content = Column("Library", "Open study material or create a workspace for your course.");
+        AddRow(content, "Your course materials", "A workspace keeps your PDFs, objectives, and conversations together.", "Create workspace", CreateWorkspace);
+        AddRow(content, "Local backup", "Restore an exported workspace as a separate copy.", "Open ZIP", RestoreWorkspace);
         return Scroll(content);
     }
 
@@ -63,23 +50,23 @@ public partial class MainWindow
         shell.Children.Add(timeline);
         if (chat is null || chat.Messages.Count == 0)
         {
-            reading.Children.Add(Text("Womit möchtest du beginnen?", 20, strong: true));
-            var hint = Text(item.Goals.Count == 0 ? "Stelle eine Frage oder importiere ein Lehrmittel." : "Lernziele aus deinen Lehrmitteln", 13, "Muted");
+            reading.Children.Add(Text("What would you like to study?", 20, strong: true));
+            var hint = Text(item.Goals.Count == 0 ? "Ask a question or import a PDF." : "Objectives from your material", 13, "Muted");
             hint.Margin = Space(8, 16);
             reading.Children.Add(hint);
             foreach (var target in item.Goals.Take(3))
             {
                 var file = item.Materials.FirstOrDefault(m => m.Id == target.MaterialId);
                 if (file is null) continue;
-                AddRow(reading, target.Text.ReplaceLineEndings(" "), $"Seite {target.Page}  ·  {file.Name}", "Üben", () =>
+                AddRow(reading, target.Text.ReplaceLineEndings(" "), $"Page {target.Page}  ·  {file.Name}", "Practise", () =>
                 {
                     goal = target;
                     Render();
-                    PutInComposer("Stelle mir eine Kontrollfrage zu diesem Lernziel.");
+                    PutInComposer("Ask me a question about this learning objective.");
                 });
             }
             if (item.Goals.Count == 0)
-                AddRow(reading, "Materialien", "PDFs lokal lesen und Lernziele übernehmen.", "PDF importieren", () => Import(item));
+                AddRow(reading, "Materials", "Read PDFs on your PC and add learning objectives.", "Import PDF", () => Import(item));
         }
         else
         {
@@ -95,7 +82,7 @@ public partial class MainWindow
         {
             var focus = new DockPanel { Margin = Space(0, 7) };
             var remove = Button("×", () => { goal = null; Render(); }, "NavButton");
-            AutomationProperties.SetName(remove, "Lernziel abwählen");
+            AutomationProperties.SetName(remove, "Clear selected objective");
             DockPanel.SetDock(remove, Dock.Right);
             focus.Children.Add(remove);
             var source = Button("◎  " + Limit(goal.Text, 72), () =>
@@ -113,8 +100,8 @@ public partial class MainWindow
         attach.Padding = new Thickness(0);
         attach.Margin = new Thickness(0, 0, 8, 0);
         attach.VerticalAlignment = VerticalAlignment.Bottom;
-        AutomationProperties.SetName(attach, "PDF anhängen");
-        attach.ToolTip = "PDF anhängen";
+        AutomationProperties.SetName(attach, "Attach PDF");
+        attach.ToolTip = "Attach PDF";
         DockPanel.SetDock(attach, Dock.Left);
         bar.Children.Add(attach);
         var frame = new Border { Background = Colour("Surface"), BorderBrush = Colour("Border"), BorderThickness = new Thickness(1),
@@ -127,17 +114,17 @@ public partial class MainWindow
         send.MinHeight = 29;
         send.Height = 29;
         send.Padding = new Thickness(0);
-        send.ToolTip = "Senden · Ctrl+Enter";
-        AutomationProperties.SetName(send, "Nachricht senden");
+        send.ToolTip = "Send · Ctrl+Enter";
+        AutomationProperties.SetName(send, "Send message");
         DockPanel.SetDock(send, Dock.Right);
         controls.Children.Add(send);
         if (goal is not null)
         {
-            var assess = Button("Bewerten", () => Send(assess: true));
+            var assess = Button("Assess", () => Send(assess: true));
             DockPanel.SetDock(assess, Dock.Right);
             controls.Children.Add(assess);
         }
-        var editor = Field("Nachricht an den Lerntutor", draft, 10_000);
+        var editor = Field("Message the tutor", draft, 10_000);
         composer = editor;
         editor.AcceptsReturn = true;
         editor.TextWrapping = TextWrapping.Wrap;
@@ -150,7 +137,7 @@ public partial class MainWindow
         var inputArea = new Grid();
         controls.Children.Add(inputArea);
         inputArea.Children.Add(editor);
-        var placeholder = Text("Frage zum Lernstoff …", 13, "Muted");
+        var placeholder = Text("Ask about your material…", 13, "Muted");
         placeholder.IsHitTestVisible = false;
         placeholder.VerticalAlignment = VerticalAlignment.Center;
         placeholder.Margin = new Thickness(6,0,0,0);
@@ -179,7 +166,7 @@ public partial class MainWindow
     private void AppendMessage(Panel reading, Workspace item, ChatMessage message, bool compact = false)
     {
         var bubble = new StackPanel { Margin = Space(0, compact ? 14 : 22) };
-        if (message.Role == "Du")
+        if (message.Role is "You" or "Du")
         {
             var question = new Border
             {
@@ -197,7 +184,7 @@ public partial class MainWindow
         if (message.Sources.Count != 0)
         {
             var sources = Stack();
-            var heading = Text(message.Sources.Count == 1 ? "Quelle aus dem Lehrmittel" : "Quellen aus den Lehrmitteln", 12, "Muted");
+            var heading = Text(message.Sources.Count == 1 ? "Source from your material" : "Sources from your materials", 12, "Muted");
             heading.Margin = Space(0,5);
             sources.Children.Add(heading);
             foreach (var link in message.Sources)
@@ -210,13 +197,13 @@ public partial class MainWindow
                 button.MaxWidth = compact ? 200 : 355;
                 button.Margin = Space(1,3);
                 var label = new StackPanel();
-                label.Children.Add(Text($"PDF    /    Seite {link.Page}", 11, "Muted"));
+                label.Children.Add(Text($"PDF    /    Page {link.Page}", 11, "Muted"));
                 var fileName = Text(source.Name, 13);
                 fileName.TextTrimming = TextTrimming.CharacterEllipsis;
                 fileName.TextWrapping = TextWrapping.NoWrap;
                 label.Children.Add(fileName);
                 button.Content = label;
-                AutomationProperties.SetName(button, $"{source.Name}, Seite {link.Page}");
+                AutomationProperties.SetName(button, $"{source.Name}, Page {link.Page}");
                 sources.Children.Add(button);
             }
             bubble.Children.Add(new Border { BorderBrush = Colour("Border"), BorderThickness = new Thickness(2,0,0,0),
@@ -287,75 +274,75 @@ public partial class MainWindow
             BorderThickness = new Thickness(0), Padding = new Thickness(0),
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        AutomationProperties.SetName(viewer, "Nachricht von " + message.Role);
+        AutomationProperties.SetName(viewer, "Message from " + (message.Role == "Du" ? "You" : message.Role));
         return viewer;
     }
 
     private UIElement Materials(Workspace item)
     {
-        var content = Column("Materialien", "Originale und extrahierter Text liegen in diesem Arbeitsbereich.");
+        var content = Column("Materials", "This workspace stores the original PDFs and extracted text.");
         var actions = new WrapPanel { Margin = Space(0, 20) };
-        actions.Children.Add(Button("PDFs importieren", () => Import(item), "PrimaryButton"));
-        var search = Button("Im Text suchen", Search);
+        actions.Children.Add(Button("Import PDFs", () => Import(item), "PrimaryButton"));
+        var search = Button("Search text", Search);
         search.Margin = new Thickness(8, 0, 0, 0);
         actions.Children.Add(search);
         content.Children.Add(actions);
         if (item.Materials.Count == 0)
-            content.Children.Add(Text("Hier sind noch keine PDFs.", 14, "Secondary"));
+            content.Children.Add(Text("No PDFs in this workspace yet.", 14, "Secondary"));
         foreach (var material in item.Materials)
         {
-            AddRow(content, "▤  " + material.Name, $"{material.Pages.Count} Seiten · {material.Pages.Count(s => s.Length > 0)} mit Text",
-                "Öffnen", () => OpenSource(new SourceRef(material.Id, 1)));
+            AddRow(content, "▤  " + material.Name, $"{material.Pages.Count} pages · {material.Pages.Count(s => s.Length > 0)} with text",
+                "Open", () => OpenSource(new SourceRef(material.Id, 1)));
         }
         return Scroll(content);
     }
 
     private UIElement Goals(Workspace item)
     {
-        var content = Column("Lernziele", "Lernziele verweisen auf die Originalseite. Wähle ein Ziel, um es im Chat zu üben.");
+        var content = Column("Learning objectives", "Each objective links to its original page. Choose one to practise with the tutor.");
         if (item.Goals.Count == 0)
-            content.Children.Add(Text("Hier sind noch keine Lernziele. Importiere ein PDF mit einer Lernzielliste oder übernimm ein Ziel aus der Quellenvorschau.", 14, "Secondary"));
+            content.Children.Add(Text("No objectives yet. Import a PDF with learning objectives or select an objective in the source preview.", 14, "Secondary"));
         foreach (var current in item.Goals)
         {
             var material = item.Materials.FirstOrDefault(m => m.Id == current.MaterialId);
             if (material is null) continue;
-            AddRow(content, current.Text, $"{material.Name} · Seite {current.Page}", "Üben", () =>
+            AddRow(content, current.Text, $"{material.Name} · Page {current.Page}", "Practise", () =>
             {
                 goal = current;
-                Navigate("Lernchat");
+                Navigate("Study chat");
                 composer?.Focus();
-            }, "Quelle", () => OpenSource(new SourceRef(current.MaterialId, current.Page)));
+            }, "Source", () => OpenSource(new SourceRef(current.MaterialId, current.Page)));
         }
         return Scroll(content);
     }
 
     private UIElement Progress(Workspace item)
     {
-        var content = Column("Lernstand", "Die Einschätzung stützt sich auf gespeicherte Antworten. Modellbewertungen können korrigiert werden.");
-        AddRow(content, "Prüfungstermin", item.Exam is { } exam ? exam.ToString("dd.MM.yyyy") : "Kein Termin eingetragen",
-            "Termin bearbeiten", () =>
+        var content = Column("Progress", "Progress is based on saved answers. You can correct AI assessments.");
+        AddRow(content, "Exam date", item.Exam is { } exam ? exam.ToString("yyyy-MM-dd") : "No exam date set",
+            "Edit date", () =>
             {
-                var value = Prompt("Prüfungstermin", "Datum im Format TT.MM.JJJJ oder «löschen»",
-                    item.Exam?.ToString("dd.MM.yyyy") ?? "", "Speichern", 15);
+                var value = Prompt("Exam date", "Enter YYYY-MM-DD or type clear",
+                    item.Exam?.ToString("yyyy-MM-dd") ?? "", "Save", 15);
                 if (value is null) return;
                 var previous = item.Exam;
-                if (value.Equals("löschen", StringComparison.OrdinalIgnoreCase)) item.Exam = null;
-                else if (DateOnly.TryParseExact(value, "dd.MM.yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                if (value.Equals("clear", StringComparison.OrdinalIgnoreCase)) item.Exam = null;
+                else if (DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
                     item.Exam = date;
-                else { Say("Gib den Termin im Format TT.MM.JJJJ ein.", true); return; }
+                else { Say("Enter the date in YYYY-MM-DD format.", true); return; }
                 if (Save()) Render(); else item.Exam = previous;
             });
         if (item.Goals.Count == 0)
-            content.Children.Add(Text("Sobald Lernziele vorliegen, erscheinen sie hier.", 14, "Secondary"));
+            content.Children.Add(Text("Learning objectives will appear here once you add them.", 14, "Secondary"));
         foreach (var current in item.Goals)
         {
             var entries = item.Evidence.Where(e => e.GoalId == current.Id).OrderByDescending(e => e.Created).ToArray();
-            var mark = entries.Length < 3 ? "Noch nicht einschätzbar" :
+            var mark = entries.Length < 3 ? "Not enough evidence yet" :
                 entries.Take(5).Average(e => e.Score) switch
                 {
-                    < 1.3 => "Grundlagen üben", < 2.3 => "Verständnis im Aufbau", _ => "Verständnis belegt"
+                    < 1.3 => "Review the basics", < 2.3 => "Understanding is developing", _ => "Understanding demonstrated"
                 };
-            AddRow(content, current.Text, $"{mark} · {entries.Length} Nachweise", "Nachweise",
+            AddRow(content, current.Text, $"{mark} · {entries.Length} saved reviews", "Review history",
                 () => ShowEvidence(item, current, entries));
             if (entries.Length >= 3)
             {
@@ -375,10 +362,10 @@ public partial class MainWindow
 
     private UIElement Review(Workspace item)
     {
-        var content = Column("Wiederholen", "Übe mit deinen Original-Lernzielen. Die Selbstkontrolle funktioniert lokal und fliesst als eigener Nachweistyp in den Lernstand ein.");
+        var content = Column("Review", "Practise using your original learning objectives. Self-assessments work offline and are saved to your progress.");
         if (item.Goals.Count == 0)
         {
-            content.Children.Add(Text("Importiere zuerst ein PDF mit Lernzielen.", 14, "Secondary"));
+            content.Children.Add(Text("Import a PDF with learning objectives first.", 14, "Secondary"));
             return Scroll(content);
         }
         var ranked = item.Goals.Select(target => (Goal: target,
@@ -388,8 +375,8 @@ public partial class MainWindow
             .ThenBy(entry => entry.Last?.Created.AddDays(entry.Last.Score switch { 0 => 1, 1 => 2, 2 => 4, _ => 7 }));
         foreach (var (target, last) in ranked)
         {
-            AddRow(content, target.Text, last is null ? "Noch keine Übung" :
-                $"Letzter Nachweis am {last.Created:dd.MM.yyyy} · {last.Score}/3", "Lokal üben",
+            AddRow(content, target.Text, last is null ? "Not practised yet" :
+                $"Last reviewed {last.Created:yyyy-MM-dd} · {last.Score}/3", "Practise offline",
                 () => LocalPractice(item, target));
         }
         return Scroll(content);
@@ -397,16 +384,16 @@ public partial class MainWindow
 
     private void LocalPractice(Workspace item, StudyGoal target)
     {
-        var panel = Column("Aus dem Kopf erklären", target.Text);
-        var answer = Field("Deine Antwort", maxLength: 10_000);
+        var panel = Column("Explain from memory", target.Text);
+        var answer = Field("Your answer", maxLength: 10_000);
         answer.MinHeight = 92;
         answer.MaxHeight = 170;
         answer.AcceptsReturn = true;
         answer.TextWrapping = TextWrapping.Wrap;
         answer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         panel.Children.Add(answer);
-        var dialog = Dialog("Lokale Übung", Scroll(panel), 640);
-        var reveal = Button("Mit Quellen vergleichen", () =>
+        var dialog = Dialog("Offline review", Scroll(panel), 640);
+        var reveal = Button("Compare with sources", () =>
         {
             if (string.IsNullOrWhiteSpace(answer.Text))
             {
@@ -416,21 +403,21 @@ public partial class MainWindow
             answer.IsReadOnly = true;
             if (panel.Children.Count > 4) return;
             var snippets = Documents.FindSources(item, target.Text, target);
-            panel.Children.Add(Text("Belege und Selbstbewertung", 15, strong: true));
+            panel.Children.Add(Text("Sources and self-assessment", 15, strong: true));
             foreach (var snippet in snippets.Take(2))
             {
-                var quote = Text($"{snippet.Name} · S. {snippet.Source.Page}\n\n{snippet.Excerpt}", 13, "Secondary");
+                var quote = Text($"{snippet.Name} · p. {snippet.Source.Page}\n\n{snippet.Excerpt}", 13, "Secondary");
                 quote.Margin = Space(8, 7);
                 panel.Children.Add(quote);
             }
             var options = new WrapPanel { Margin = Space(9) };
-            foreach (var (score, label) in new[] { (0, "Offen"), (1, "Teilweise"), (2, "Gut erklärt"), (3, "Sicher angewendet") })
+            foreach (var (score, label) in new[] { (0, "Needs work"), (1, "Partly understood"), (2, "Explained well"), (3, "Applied confidently") })
             {
                 var option = Button(label, () =>
                 {
-                    var proof = new Evidence(target.Id, answer.Text.Trim(), score, "Selbstkontrolle: " + label, DateTimeOffset.Now, true);
+                    var proof = new Evidence(target.Id, answer.Text.Trim(), score, "Self-assessment: " + label, DateTimeOffset.Now, true);
                     item.Evidence.Add(proof);
-                    if (Save()) { dialog.Close(); Render(); Say("Selbstkontrolle im Lernstand gespeichert."); }
+                    if (Save()) { dialog.Close(); Render(); Say("Self-assessment saved to your progress."); }
                     else item.Evidence.Remove(proof);
                 });
                 option.Margin = new Thickness(0, 0, 7, 6);
@@ -476,22 +463,22 @@ public partial class MainWindow
         var content = Stack(18);
         content.Children.Add(Text(current.Text, 15, strong: true));
         if (entries.Length == 0)
-            content.Children.Add(Text("Zu diesem Lernziel gibt es noch keine bewerteten Antworten.", 13, "Secondary"));
-        var window = Dialog("Gespeicherte Nachweise", Scroll(content), 620);
+            content.Children.Add(Text("There are no reviewed answers for this objective yet.", 13, "Secondary"));
+        var window = Dialog("Saved reviews", Scroll(content), 620);
         foreach (var entry in entries)
         {
             AddRow(content, entry.Feedback,
-                $"{entry.Created:dd.MM.yyyy HH:mm} · {entry.Score}/3 · {(entry.SelfRated ? "Selbstkontrolle" : "KI-Bewertung")}\nAntwort: {entry.Answer}", "Korrigieren", () =>
+                $"{entry.Created:yyyy-MM-dd HH:mm} · {entry.Score}/3 · {(entry.SelfRated ? "Self-assessment" : "AI assessment")}\nAnswer: {entry.Answer}", "Edit score", () =>
                 {
-                    var value = Prompt("Bewertung korrigieren", "Neue Bewertung von 0 bis 3", entry.Score.ToString(), "Speichern", 1, window);
+                    var value = Prompt("Edit assessment", "New score from 0 to 3", entry.Score.ToString(), "Save", 1, window);
                     if (value is null) return;
                     if (!int.TryParse(value, out var score) || score is < 0 or > 3)
                     {
-                        MessageBox.Show(window, "Gib eine ganze Zahl von 0 bis 3 ein.", "Bewertung");
+                        MessageBox.Show(window, "Enter a whole number from 0 to 3.", "Assessment");
                         return;
                     }
                     var index = item.Evidence.IndexOf(entry);
-                    item.Evidence[index] = entry with { Score = score, Feedback = "Manuell angepasst. " + entry.Feedback };
+                    item.Evidence[index] = entry with { Score = score, Feedback = "Adjusted manually. " + entry.Feedback };
                     if (Save()) { window.Close(); Render(); }
                     else item.Evidence[index] = entry;
                 });
@@ -502,56 +489,56 @@ public partial class MainWindow
     private UIElement Settings()
     {
         var settings = store.Data.Api;
-        var content = Column("Verbindung und Freigaben", "");
-        var connection = Text("OpenAI-Verbindung", 14, strong: true);
+        var content = Column("Connection and sharing", "");
+        var connection = Text("OpenAI connection", 14, strong: true);
         connection.Margin = Space(18,7);
         content.Children.Add(connection);
         string keyStatus;
-        try { keyStatus = CredentialVault.Read() is null ? "Kein Schlüssel hinterlegt" : "Ein Schlüssel ist im Windows-Anmeldedatenspeicher hinterlegt"; }
-        catch (Exception) { keyStatus = "Windows-Anmeldedatenspeicher ist derzeit nicht verfügbar"; }
+        try { keyStatus = CredentialVault.Read() is null ? "No API key saved" : "A key is saved in Windows Credential Manager"; }
+        catch (Exception) { keyStatus = "Windows Credential Manager is currently unavailable"; }
         var key = new PasswordBox { MinHeight = 34, MaxLength = 480 };
-        AutomationProperties.SetName(key, "OpenAI-API-Schlüssel");
-        SettingRow(content, "API-Schlüssel", key);
+        AutomationProperties.SetName(key, "OpenAI API key");
+        SettingRow(content, "API key", key);
         content.Children.Add(Text(keyStatus, 12, "Muted"));
-        var model = Field("OpenAI-Modell-ID", settings.Model, 100);
-        var budget = Field("Monatsbudget in USD", Number(settings.Budget), 14);
-        var input = Field("Preis für Eingabe in USD je Million Tokens", Number(settings.InputPrice), 14);
-        var output = Field("Preis für Ausgabe in USD je Million Tokens", Number(settings.OutputPrice), 14);
-        SettingRow(content, "Modell-ID", model);
-        var limits = Text("Kostenkontrolle", 14, strong: true);
+        var model = Field("OpenAI model ID", settings.Model, 100);
+        var budget = Field("Monthly budget in USD", Number(settings.Budget), 14);
+        var input = Field("Input price in USD per million tokens", Number(settings.InputPrice), 14);
+        var output = Field("Output price in USD per million tokens", Number(settings.OutputPrice), 14);
+        SettingRow(content, "Model ID", model);
+        var limits = Text("Spending controls", 14, strong: true);
         limits.Margin = Space(18,7);
         content.Children.Add(limits);
-        SettingRow(content, "Monatsbudget in USD", budget);
-        SettingRow(content, "Eingabe in USD je Million Tokens", input);
-        SettingRow(content, "Ausgabe in USD je Million Tokens", output);
-        var usage = Text($"Lokale Schätzung und offene Reservierungen diesen Monat · {api.Used:0.0000} USD", 12, "Muted");
+        SettingRow(content, "Monthly budget in USD", budget);
+        SettingRow(content, "Input in USD per million tokens", input);
+        SettingRow(content, "Output in USD per million tokens", output);
+        var usage = Text($"Estimated usage and pending reservations this month · {api.Used:0.0000} USD", 12, "Muted");
         usage.Margin = Space(10, 5);
         content.Children.Add(usage);
-        content.Children.Add(Text("Verwende die aktuellen Standardpreise des gewählten Modells. Die lokale Grenze umfasst die Aufrufe dieser Installation.", 12, "Secondary"));
+        content.Children.Add(Text("Use the current standard prices for your model. The local cap applies to requests from this installation.", 12, "Secondary"));
         var shareSources = new CheckBox
         {
             IsChecked = settings.ShareSources,
-            Content = "Passende PDF-Textauszüge und das ausgewählte Lernziel an OpenAI senden"
+            Content = "Send relevant PDF excerpts and the selected objective to OpenAI"
         };
-        var shareHistory = new CheckBox { IsChecked = settings.ShareHistory, Content = "Die letzten Nachrichten für den Gesprächskontext mitsenden" };
-        var privacy = Text("Datenfreigabe", 14, strong: true);
+        var shareHistory = new CheckBox { IsChecked = settings.ShareHistory, Content = "Include recent messages for context" };
+        var privacy = Text("Data sharing", 14, strong: true);
         privacy.Margin = Space(16,4);
         content.Children.Add(privacy);
         content.Children.Add(shareSources);
         content.Children.Add(shareHistory);
         var actions = new WrapPanel { Margin = Space(8, 18) };
-        actions.Children.Add(Button("Speichern", () =>
+        actions.Children.Add(Button("Save", () =>
         {
             if (Busy) return;
             if (string.IsNullOrWhiteSpace(model.Text) || !ParseNumber(budget.Text, out var limit) ||
                 !ParseNumber(input.Text, out var inPrice) || !ParseNumber(output.Text, out var outPrice))
             {
-                Say("Trage eine Modell-ID und gültige, nicht negative Dollarbeträge ein.", true);
+                Say("Enter a model ID and valid non-negative amounts in USD.", true);
                 return;
             }
             if (key.Password.Any(char.IsWhiteSpace))
             {
-                Say("Der API-Schlüssel darf keine Leerzeichen oder Zeilenumbrüche enthalten.", true);
+                Say("The API key cannot contain spaces or line breaks.", true);
                 return;
             }
             try
@@ -562,26 +549,26 @@ public partial class MainWindow
                     Model = model.Text.Trim(), Budget = limit, InputPrice = inPrice, OutputPrice = outPrice,
                     ShareSources = shareSources.IsChecked == true, ShareHistory = shareHistory.IsChecked == true
                 };
-                if (Save()) { Render(); Say("Einstellungen gespeichert."); }
+                if (Save()) { Render(); Say("Settings saved."); }
                 else store.Data.Api = settings;
             }
             catch (Exception error) { Say(error.Message, true); }
         }, "PrimaryButton"));
-        var remove = Button("Schlüssel entfernen", () =>
+        var remove = Button("Remove API key", () =>
         {
             if (Busy) return;
-            try { CredentialVault.Delete(); Render(); Say("API-Schlüssel entfernt."); }
+            try { CredentialVault.Delete(); Render(); Say("API key removed."); }
             catch (Exception error) { Say(error.Message, true); }
         });
         remove.Margin = new Thickness(8, 0, 0, 0);
         actions.Children.Add(remove);
         content.Children.Add(actions);
-        AddRow(content, "Lokale Sicherungen", "ZIP-Dateien als separaten Arbeitsbereich wiederherstellen",
-            "ZIP wiederherstellen", RestoreWorkspace);
+        AddRow(content, "Local backups", "Restore a ZIP file as a separate workspace",
+            "Restore ZIP", RestoreWorkspace);
         if (workspace is { } item)
         {
-            AddRow(content, item.Name, "Daten und PDF-Originale dieses Arbeitsbereichs", "ZIP exportieren",
-                () => ExportWorkspace(item), "Arbeitsbereich löschen", () => DeleteWorkspace(item));
+            AddRow(content, item.Name, "Data and original PDFs in this workspace", "Export ZIP",
+                () => ExportWorkspace(item), "Delete workspace", () => DeleteWorkspace(item));
         }
         return Scroll(content);
     }
@@ -620,12 +607,12 @@ public partial class MainWindow
         if (workspace is not { } item) return;
         if (shownSource is { } reference)
         {
-            InspectorTitle.Text = "Quellenvorschau";
+            InspectorTitle.Text = "Source preview";
             InspectorHost.Content = Source(item, reference);
         }
         else if (showMeta)
         {
-            InspectorTitle.Text = "Arbeitsunterlage";
+            InspectorTitle.Text = "Study notes";
             InspectorHost.Content = Meta(item);
         }
         else InspectorHost.Content = null;
@@ -641,12 +628,12 @@ public partial class MainWindow
         fileTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         fileTitle.ToolTip = material.Name;
         content.Children.Add(fileTitle);
-        content.Children.Add(Text($"Seite {reference.Page} von {material.Pages.Count}", 12, "Muted"));
+        content.Children.Add(Text($"Page {reference.Page} of {material.Pages.Count}", 12, "Muted"));
         var nav = new WrapPanel { Margin = Space(9, 8) };
-        var previous = Button("‹  Zurück", () => OpenSource(reference with { Page = reference.Page - 1 }));
+        var previous = Button("‹ Previous", () => OpenSource(reference with { Page = reference.Page - 1 }));
         previous.IsEnabled = reference.Page > 1;
         nav.Children.Add(previous);
-        var next = Button("Weiter  ›", () => OpenSource(reference with { Page = reference.Page + 1 }));
+        var next = Button("Next ›", () => OpenSource(reference with { Page = reference.Page + 1 }));
         next.IsEnabled = reference.Page < material.Pages.Count;
         next.Margin = new Thickness(6, 0, 0, 0);
         nav.Children.Add(next);
@@ -657,50 +644,50 @@ public partial class MainWindow
             try { image.Source = await RenderPdfPage(store.PdfPath(material.Id), reference.Page); }
             catch { image.Visibility = Visibility.Collapsed; }
         };
-        AutomationProperties.SetName(image, $"Originalseite {reference.Page}");
+        AutomationProperties.SetName(image, $"Original page {reference.Page}");
         content.Children.Add(image);
-        var expand = Button("Seite gross öffnen", () =>
+        var expand = Button("Open full page", () =>
         {
             var full = new Image { Stretch = Stretch.Uniform };
             var panel = Stack(12);
             panel.Children.Add(full);
-            var dialog = Dialog($"Seite {reference.Page} · {material.Name}", Scroll(panel), 780);
+            var dialog = Dialog($"Page {reference.Page} · {material.Name}", Scroll(panel), 780);
             dialog.MaxHeight = Math.Min(SystemParameters.WorkArea.Height - 60, 960);
             full.Loaded += async (_, _) =>
             {
                 try { full.Source = await RenderPdfPage(store.PdfPath(material.Id), reference.Page); }
-                catch { panel.Children.Add(Text("Die Originalseite konnte nicht gerendert werden.", 14, "Error")); }
+                catch { panel.Children.Add(Text("Could not render the original page.", 14, "Error")); }
             };
             dialog.ShowDialog();
         });
         expand.Margin = Space(8, 8);
         content.Children.Add(expand);
-        var box = Field("Extrahierter Text der Quellenseite", material.Pages[reference.Page - 1], 0);
+        var box = Field("Extracted text from the source page", material.Pages[reference.Page - 1], 0);
         box.TextWrapping = TextWrapping.Wrap;
         box.AcceptsReturn = true;
         box.IsReadOnly = true;
         box.ContextMenu = null;
         box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         box.MaxHeight = 310;
-        if (box.Text.Length == 0) box.Text = "Für diese Seite konnte kein Text extrahiert werden.";
+        if (box.Text.Length == 0) box.Text = "No text could be extracted from this page.";
         content.Children.Add(box);
-        var capture = Button("Markierung als Lernziel übernehmen", () =>
+        var capture = Button("Add selection as a learning objective", () =>
         {
             if (Busy) return;
             var selection = box.SelectedText.Trim();
             if (selection.Length is < 5 or > 900)
             {
-                Say("Markiere zuerst den genauen Wortlaut eines Lernziels im extrahierten Text.", true);
+                Say("Select the exact wording of an objective in the extracted text first.", true);
                 return;
             }
             if (item.Goals.Any(g => g.MaterialId == material.Id && g.Page == reference.Page && g.Text == selection))
             {
-                Say("Dieses Lernziel ist bereits vorhanden.");
+                Say("This learning objective already exists.");
                 return;
             }
             var added = new StudyGoal(Guid.NewGuid(), material.Id, reference.Page, selection);
             item.Goals.Add(added);
-            if (Save()) { Render(); Say("Lernziel mit Quellenseite gespeichert."); }
+            if (Save()) { Render(); Say("Learning objective saved with its source page."); }
             else item.Goals.Remove(added);
         });
         capture.Margin = Space(9);
@@ -730,8 +717,8 @@ public partial class MainWindow
     private UIElement Meta(Workspace item)
     {
         var content = Stack(15);
-        content.Children.Add(Text($"{item.Materials.Count} PDFs · {item.Goals.Count} Lernziele", 12, "Muted"));
-        var notes = Field("Notizen zur Arbeitsunterlage", item.Notes, 6_000);
+        content.Children.Add(Text($"{item.Materials.Count} PDFs · {item.Goals.Count} Learning objectives", 12, "Muted"));
+        var notes = Field("Notes on your study material", item.Notes, 6_000);
         notes.AcceptsReturn = true;
         notes.TextWrapping = TextWrapping.Wrap;
         notes.MinHeight = 80;
@@ -739,39 +726,39 @@ public partial class MainWindow
         notes.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         notes.Margin = Space(7, 5);
         content.Children.Add(notes);
-        content.Children.Add(Button("Notizen speichern", () =>
+        content.Children.Add(Button("Save notes", () =>
         {
             if (Busy) return;
             var before = item.Notes;
             item.Notes = notes.Text;
-            if (Save()) Say("Notizen zur Arbeitsunterlage gespeichert.");
+            if (Save()) Say("Study notes saved.");
             else item.Notes = before;
         }));
-        var reset = Button("Lernziele neu aus PDFs lesen", () =>
+        var reset = Button("Scan PDFs again for objectives", () =>
         {
             if (Busy) return;
             var fresh = item.Materials.SelectMany(Documents.ExtractGoals)
                 .Where(candidate => !item.Goals.Any(g => g.MaterialId == candidate.MaterialId &&
                     g.Page == candidate.Page && g.Text == candidate.Text)).ToList();
             item.Goals.AddRange(fresh);
-            if (Save()) { Render(); Say($"{fresh.Count} zusätzliche quellenbelegte Lernziele gefunden."); }
+            if (Save()) { Render(); Say($"{fresh.Count} additional source-linked objectives found."); }
             else item.Goals.RemoveAll(fresh.Contains);
         });
         reset.Margin = Space(7, 18);
         content.Children.Add(reset);
-        content.Children.Add(Text("Meta-Chat", 14, strong: true));
-        content.Children.Add(Text("Besprich die Arbeitsunterlage. Übernimm Änderungen bewusst in deine Notizen.", 12, "Secondary"));
+        content.Children.Add(Text("Notes chat", 14, strong: true));
+        content.Children.Add(Text("Discuss your study material and save the changes you want to keep.", 12, "Secondary"));
         foreach (var message in item.Meta) AppendMessage(content, item, message, compact: true);
         metaTimeline = new StackPanel();
         content.Children.Add(metaTimeline);
-        var composer = Field("Frage zur Arbeitsunterlage", maxLength: 5_000);
+        var composer = Field("Question about the study notes", maxLength: 5_000);
         composer.Margin = Space(9, 6);
         composer.AcceptsReturn = true;
         composer.TextWrapping = TextWrapping.Wrap;
         composer.MinHeight = 45;
         composer.MaxHeight = 140;
         content.Children.Add(composer);
-        content.Children.Add(Button("Meta-Chat senden", () => Send(meta: true, entered: composer.Text), "PrimaryButton"));
+        content.Children.Add(Button("Send to notes chat", () => Send(meta: true, entered: composer.Text), "PrimaryButton"));
         return Scroll(content);
     }
 
@@ -795,7 +782,7 @@ public partial class MainWindow
         AddSetting(content, label, field);
         var window = Dialog(title, content, owner: owner);
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = Space(13) };
-        var cancel = Button("Abbrechen", () => window.DialogResult = false);
+        var cancel = Button("Cancel", () => window.DialogResult = false);
         cancel.IsCancel = true;
         cancel.Margin = new Thickness(0, 0, 8, 0);
         toolbar.Children.Add(cancel);
@@ -811,35 +798,35 @@ public partial class MainWindow
     {
         if (Busy) return;
         var content = Stack(15);
-        var field = Field("Schnellsuche");
+        var field = Field("Quick search");
         content.Children.Add(field);
         var results = Stack();
         content.Children.Add(new ScrollViewer { Content = results, MaxHeight = 430, Margin = Space(9) });
-        var window = Dialog("Schnellsuche", content, 620);
+        var window = Dialog("Quick search", content, 620);
         void Add(string title, Action callback) => AddNav(results, title, () => { window.Close(); callback(); }, false);
         void Update()
         {
             results.Children.Clear();
             var query = field.Text.Trim();
             bool Match(string value) => value.Contains(query, StringComparison.OrdinalIgnoreCase);
-            if (query.Length == 0 || Match("Arbeitsbereich erstellen")) Add("Arbeitsbereich erstellen", CreateWorkspace);
-            if (query.Length == 0 || Match("Einstellungen")) Add("Einstellungen", () => Navigate("Einstellungen"));
+            if (query.Length == 0 || Match("Create workspace")) Add("Create workspace", CreateWorkspace);
+            if (query.Length == 0 || Match("Settings")) Add("Settings", () => Navigate("Settings"));
             foreach (var item in store.Data.Workspaces.Where(w => Match(w.Name)).Take(8))
-                Add("Arbeitsbereich · " + item.Name, () => SelectWorkspace(item));
+                Add("Workspace · " + item.Name, () => SelectWorkspace(item));
             if (workspace is { } current && query.Length >= 2)
             {
                 foreach (var found in current.Goals.Where(g => Match(g.Text)).Take(5))
-                    Add("Lernziel · " + found.Text, () => { goal = found; Navigate("Lernziele"); OpenSource(new(found.MaterialId, found.Page)); });
+                    Add("Objective · " + found.Text, () => { goal = found; Navigate("Learning objectives"); OpenSource(new(found.MaterialId, found.Page)); });
                 foreach (var found in current.Chats.Where(c => Match(c.Title) || c.Messages.Any(m => Match(m.Text))).Take(5))
                     Add("Chat · " + found.Title, () => SelectChat(found));
                 foreach (var material in current.Materials)
                 {
                     foreach (var found in material.Pages.Select((text, index) => (text, index)).Where(p => Match(p.text)).Take(4))
-                        Add($"PDF · {material.Name} · S. {found.index + 1}", () => OpenSource(new(material.Id, found.index + 1)));
+                        Add($"PDF · {material.Name} · p. {found.index + 1}", () => OpenSource(new(material.Id, found.index + 1)));
                     if (results.Children.Count >= 24) break;
                 }
             }
-            if (results.Children.Count == 0) results.Children.Add(Text("Keine Treffer.", 13, "Muted"));
+            if (results.Children.Count == 0) results.Children.Add(Text("No results.", 13, "Muted"));
         }
         field.TextChanged += (_, _) => Update();
         window.Loaded += (_, _) => field.Focus();

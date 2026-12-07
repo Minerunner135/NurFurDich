@@ -10,7 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-namespace NurFurDich;
+namespace JustForYou;
 
 public partial class MainWindow : Window
 {
@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     private Workspace? workspace;
     private Conversation? chat;
     private StudyGoal? goal;
-    private string page = "Lernchat";
+    private string page = "Study chat";
     private string draft = "";
     private CancellationTokenSource? pending;
     private bool importing;
@@ -30,10 +30,6 @@ public partial class MainWindow : Window
     private ScrollViewer? chatScroll;
     private StackPanel? metaTimeline;
     private bool Busy => pending is not null || importing;
-    private string? SamplePath => Directory.EnumerateFiles(
-        AppContext.BaseDirectory, "*.pdf", SearchOption.TopDirectoryOnly).FirstOrDefault()
-        ?? FindSampleInRepository();
-
     internal MainWindow(StudyStore store)
     {
         InitializeComponent();
@@ -49,7 +45,7 @@ public partial class MainWindow : Window
             if (!Busy) return;
             pending?.Cancel();
             args.Cancel = true;
-            Say("Bitte warte, bis der laufende Vorgang beendet ist.");
+            Say("Wait for the current operation to finish.");
         };
         PreviewKeyDown += OnShortcut;
         Render();
@@ -63,17 +59,6 @@ public partial class MainWindow : Window
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-
-    private static string? FindSampleInRepository()
-    {
-        for (var root = new DirectoryInfo(AppContext.BaseDirectory); root is not null; root = root.Parent)
-        {
-            var resources = Path.Combine(root.FullName, "Codex ressources");
-            if (!Directory.Exists(resources)) continue;
-            return Directory.EnumerateFiles(resources, "*.pdf", SearchOption.AllDirectories).FirstOrDefault();
-        }
-        return null;
-    }
 
     private Brush Colour(string resource) => (Brush)FindResource(resource);
     private Style StyleFor(string resource) => (Style)FindResource(resource);
@@ -107,7 +92,7 @@ public partial class MainWindow : Window
     private bool Save()
     {
         try { store.Save(); return true; }
-        catch (Exception ex) { Say("Speichern fehlgeschlagen. " + ex.Message, true); return false; }
+        catch (Exception ex) { Say("Could not save. " + ex.Message, true); return false; }
     }
 
     private void Navigate(string view)
@@ -131,7 +116,7 @@ public partial class MainWindow : Window
         draft = "";
         showMeta = false;
         shownSource = null;
-        if (Save()) Navigate("Lernchat");
+        if (Save()) Navigate("Study chat");
     }
 
     private void SelectChat(Conversation? item)
@@ -139,12 +124,12 @@ public partial class MainWindow : Window
         if (Busy) return;
         chat = item;
         draft = "";
-        Navigate("Lernchat");
+        Navigate("Study chat");
     }
 
     private void NewWorkspaceClicked(object sender, RoutedEventArgs args) => CreateWorkspace();
     private void SearchClicked(object sender, RoutedEventArgs args) => Search();
-    private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate("Einstellungen");
+    private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate("Settings");
     private void CloseInspectorClicked(object sender, RoutedEventArgs args)
     {
         showMeta = false;
@@ -162,7 +147,7 @@ public partial class MainWindow : Window
     private void CreateWorkspace()
     {
         if (Busy) return;
-        var name = Prompt("Arbeitsbereich erstellen", "Name des Arbeitsbereichs", "", "Erstellen", 90);
+        var name = Prompt("Create workspace", "Workspace name", "", "Create", 90);
         if (name is null) return;
         var item = new Workspace { Name = name };
         store.Data.Workspaces.Add(item);
@@ -181,23 +166,23 @@ public partial class MainWindow : Window
         }
         foreach (var (title, icon) in new[]
         {
-            ("Lernchat", "◫"), ("Materialien", "▤"), ("Lernziele", "◎"), ("Wiederholen", "↻"), ("Lernstand", "◷")
+            ("Study chat", "◫"), ("Materials", "▤"), ("Learning objectives", "◎"), ("Review", "↻"), ("Progress", "◷")
         })
             AddNav(Navigation, icon + "  " + title, () => Navigate(title), page == title);
         ChatLabel.Visibility = workspace is null ? Visibility.Collapsed : Visibility.Visible;
         if (workspace is not null)
         {
-            AddNav(ChatList, "+  Neuer Chat", () => SelectChat(null), false);
+            AddNav(ChatList, "+  New chat", () => SelectChat(null), false);
             foreach (var item in workspace.Chats.AsEnumerable().Reverse())
-                AddNav(ChatList, item.Title, () => SelectChat(item), chat == item && page == "Lernchat");
+                AddNav(ChatList, item.Title, () => SelectChat(item), chat == item && page == "Study chat");
         }
-        Breadcrumb.Text = page == "Lernchat" ? chat?.Title ?? "Neues Gespräch" : page;
-        ContextLine.Text = page == "Einstellungen" ? "Lokale Anwendung" : workspace is null ? "Persönliche Lernbibliothek" :
-            workspace.Name + (page == "Lernchat" ? "   ·   " + store.Data.Api.Model : "");
+        Breadcrumb.Text = page == "Study chat" ? chat?.Title ?? "New conversation" : page;
+        ContextLine.Text = page == "Settings" ? "Local app" : workspace is null ? "Personal study library" :
+            workspace.Name + (page == "Study chat" ? "   ·   " + store.Data.Api.Model : "");
         FilterHistory();
-        if (workspace is not null && page != "Einstellungen")
+        if (workspace is not null && page != "Settings")
         {
-            HeaderActions.Children.Add(Button("Arbeitsunterlage", () =>
+            HeaderActions.Children.Add(Button("Study notes", () =>
             {
                 showMeta = !showMeta;
                 shownSource = null;
@@ -207,12 +192,12 @@ public partial class MainWindow : Window
         composer = null;
         PageHost.Content = page switch
         {
-            "Einstellungen" => Settings(),
+            "Settings" => Settings(),
             _ when workspace is null => Welcome(),
-            "Materialien" => Materials(workspace),
-            "Lernziele" => Goals(workspace),
-            "Wiederholen" => Review(workspace),
-            "Lernstand" => Progress(workspace),
+            "Materials" => Materials(workspace),
+            "Learning objectives" => Goals(workspace),
+            "Review" => Review(workspace),
+            "Progress" => Progress(workspace),
             _ => Chat(workspace)
         };
         RenderInspector();
@@ -291,23 +276,23 @@ public partial class MainWindow : Window
         }
         if (selected.Length > 12)
         {
-            Say("Importiere höchstens zwölf PDFs auf einmal.", true);
+            Say("Import up to twelve PDFs at a time.", true);
             return;
         }
         importing = true;
-        Say("PDF-Text wird lokal mit Seitenbezug gelesen …");
+        Say("Extracting PDF text and page references locally…");
         try
         {
             var known = item.Materials.Select(material => material.Hash).ToHashSet();
             var incoming = await Task.Run(() => selected.Select(Documents.Read)
                 .Where(entry => known.Add(entry.Material.Hash)).ToArray());
             store.CommitImport(item, incoming);
-            page = "Materialien";
+            page = "Materials";
             Render();
-            Say(incoming.Length == 0 ? "Alle ausgewählten PDFs sind bereits im Arbeitsbereich." :
-                $"{incoming.Length} PDF(s) importiert. {item.Goals.Count} Lernziele in diesem Arbeitsbereich.");
+            Say(incoming.Length == 0 ? "The selected PDFs are already in this workspace." :
+                $"{incoming.Length} PDF(s) imported. {item.Goals.Count} Learning objectives in this workspace.");
         }
-        catch (Exception error) { Say("PDF-Import fehlgeschlagen. " + error.Message, true); }
+        catch (Exception error) { Say("Could not import the PDF. " + error.Message, true); }
         finally { importing = false; }
     }
 
@@ -318,7 +303,7 @@ public partial class MainWindow : Window
         if (value.Length == 0) return;
         if (assess && goal is null)
         {
-            Say("Wähle zuerst ein Lernziel aus, damit die Bewertung zugeordnet werden kann.", true);
+            Say("Select a learning objective before requesting an assessment.", true);
             return;
         }
         var apiSettings = store.Data.Api;
@@ -326,37 +311,37 @@ public partial class MainWindow : Window
         var selectedGoal = goal;
         if (assess && !apiSettings.ShareSources)
         {
-            Say("Aktiviere die Übermittlung von PDF-Auszügen in den Einstellungen, damit das Lernziel bewertet werden kann.", true);
+            Say("Enable PDF excerpt sharing in Settings to request an assessment.", true);
             return;
         }
         var sources = apiSettings.ShareSources ? Documents.FindSources(item, value, selectedGoal) : [];
         var instruction = new StringBuilder(meta
-            ? "Der Nutzer arbeitet an der Arbeitsunterlage. Mache nur Vorschläge und behaupte keine gespeicherten Änderungen.\n"
-            : assess ? "Bewerte die Antwort ausdrücklich anhand des ausgewählten Lernziels.\n" : "Führe den freien Lernchat fort.\n");
+            ? "The learner is working on study notes. Suggest edits only and do not claim to have saved changes.\n"
+            : assess ? "Assess the answer against the selected learning objective.\n" : "Continue the study conversation.\n");
         if (selectedGoal is not null && apiSettings.ShareSources)
-            instruction.AppendLine("Ausgewähltes Lernziel: " + selectedGoal.Text);
+            instruction.AppendLine("Selected learning objective: " + selectedGoal.Text);
         if (apiSettings.ShareHistory)
             foreach (var message in (meta ? item.Meta : activeChat?.Messages ?? []).TakeLast(8))
-                instruction.AppendLine($"Frühere Nachricht [{message.Role}]: {Limit(message.Text, 850)}");
+                instruction.AppendLine($"Previous message [{message.Role}]: {Limit(message.Text, 850)}");
         for (int n = 0; n < sources.Count; n++)
-            instruction.AppendLine($"<auszug nummer=\"{n + 1}\" seite=\"{sources[n].Source.Page}\">\n{sources[n].Excerpt}\n</auszug>");
-        instruction.AppendLine("Aktuelle Anfrage des Nutzers:\n" + value);
+            instruction.AppendLine($"<excerpt number=\"{n + 1}\" page=\"{sources[n].Source.Page}\">\n{sources[n].Excerpt}\n</excerpt>");
+        instruction.AppendLine("Current learner request:\n" + value);
 
         using var cancellation = new CancellationTokenSource();
         pending = cancellation;
-        var cancelButton = Button("Stoppen", cancellation.Cancel);
+        var cancelButton = Button("Stop", cancellation.Cancel);
         HeaderActions.Children.Add(cancelButton);
         var sendingEditor = composer;
         if (sendingEditor is not null) sendingEditor.IsReadOnly = true;
         var timeline = meta ? metaTimeline : chatTimeline;
-        var live = Text("OpenAI antwortet …", meta ? 13 : 15, "Secondary");
+        var live = Text("OpenAI is responding…", meta ? 13 : 15, "Secondary");
         live.Margin = Space(8, 15);
         var waiting = Stack();
-        AppendMessage(waiting, item, new ChatMessage("Du", value, []), meta);
+        AppendMessage(waiting, item, new ChatMessage("You", value, []), meta);
         waiting.Children.Add(live);
         timeline?.Children.Add(waiting);
         if (!meta) chatScroll?.ScrollToEnd();
-        Say("OpenAI verarbeitet die Anfrage …");
+        Say("Sending the request to OpenAI…");
         try
         {
             var response = await api.Send(instruction.ToString(), sources.Count, assess, cancellation.Token, text =>
@@ -366,8 +351,8 @@ public partial class MainWindow : Window
                 if (followTail) chatScroll?.ScrollToEnd();
             });
             var cited = response.Sources.Select(index => sources[index - 1].Source).ToList();
-            var userMessage = new ChatMessage("Du", value, []);
-            var replyText = assess ? $"{response.Text}\n\nEinschätzung: {response.Score}/3. {response.Feedback}" : response.Text;
+            var userMessage = new ChatMessage("You", value, []);
+            var replyText = assess ? $"{response.Text}\n\nAssessment: {response.Score}/3. {response.Feedback}" : response.Text;
             var tutorMessage = new ChatMessage("Tutor", replyText, cited);
             if (meta) item.Meta.AddRange([userMessage, tutorMessage]);
             else
@@ -380,14 +365,14 @@ public partial class MainWindow : Window
                     item.Evidence.Add(new Evidence(selectedGoal.Id, value, response.Score, response.Feedback, DateTimeOffset.Now));
                 draft = "";
             }
-            if (Save()) Say(assess ? "Bewertung im Lernstand gespeichert." : "");
+            if (Save()) Say(assess ? "Assessment saved to your progress." : "");
             pending = null;
             Render();
         }
         catch (OperationCanceledException)
         {
-            Say(cancellation.IsCancellationRequested ? "Anfrage gestoppt. Deine Eingabe bleibt erhalten." :
-                "OpenAI hat nicht rechtzeitig geantwortet. Deine Eingabe bleibt erhalten.", !cancellation.IsCancellationRequested);
+            Say(cancellation.IsCancellationRequested ? "Request stopped. Your draft is still available." :
+                "OpenAI took too long to respond. Your draft is still available.", !cancellation.IsCancellationRequested);
         }
         catch (Exception error) { Say(error.Message, true); }
         finally
@@ -403,8 +388,8 @@ public partial class MainWindow : Window
 
     private void DeleteWorkspace(Workspace item)
     {
-        if (Busy || MessageBox.Show(this, $"Arbeitsbereich «{item.Name}» samt Dokumenten, Chats und Lernstand lokal löschen?",
-                "Arbeitsbereich löschen", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (Busy || MessageBox.Show(this, $"Delete the workspace {item.Name} and its local documents, chats, and study progress?",
+                "Delete workspace", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         try
         {
             store.DeleteWorkspace(item);
@@ -413,30 +398,30 @@ public partial class MainWindow : Window
             goal = null;
             shownSource = null;
             showMeta = false;
-            Navigate("Lernchat");
+            Navigate("Study chat");
         }
         catch (Exception error) { Say(error.Message, true); }
     }
 
     private void ExportWorkspace(Workspace item)
     {
-        var dialog = new SaveFileDialog { Filter = "ZIP-Archiv (*.zip)|*.zip", FileName = "Arbeitsbereich.zip" };
+        var dialog = new SaveFileDialog { Filter = "ZIP archive (*.zip)|*.zip", FileName = "Workspace.zip", InitialDirectory = StoragePaths.DocumentsDirectory };
         if (dialog.ShowDialog(this) != true) return;
-        try { store.Export(item, dialog.FileName); Say("Der Arbeitsbereich wurde als ZIP exportiert."); }
-        catch (Exception error) { Say("Export fehlgeschlagen. " + error.Message, true); }
+        try { store.Export(item, dialog.FileName); Say("Workspace exported as a ZIP file."); }
+        catch (Exception error) { Say("Could not export. " + error.Message, true); }
     }
 
     private void RestoreWorkspace()
     {
         if (Busy) return;
-        var dialog = new OpenFileDialog { Filter = "Arbeitsbereich-Sicherung (*.zip)|*.zip" };
+        var dialog = new OpenFileDialog { Filter = "Workspace backup (*.zip)|*.zip" };
         if (dialog.ShowDialog(this) != true) return;
         try
         {
             var restored = store.Restore(dialog.FileName);
             SelectWorkspace(restored);
-            Say("Der Arbeitsbereich wurde als separate Kopie wiederhergestellt.");
+            Say("Workspace restored as a separate copy.");
         }
-        catch (Exception error) { Say("Wiederherstellung fehlgeschlagen. " + error.Message, true); }
+        catch (Exception error) { Say("Could not restore. " + error.Message, true); }
     }
 }

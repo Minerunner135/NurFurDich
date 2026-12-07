@@ -1,11 +1,13 @@
 # AGENTS.md
 
-## Verbindliche Veröffentlichungsregel
+## Project language
 
-Lies diese Datei vor jeder Änderung. Der Ordner `workplace/` ist ein lokaler Arbeitsbereich. Lege dort fremde Lehrmittel, PDFs, Designreferenzen, Screenshots, Testexporte, Entwürfe und Dateien mit personenbezogenen Angaben ab. Lege den Ordner bei Bedarf an und prüfe, dass `/workplace/` in `.gitignore` steht.
+Keep the product name “Nur Für Dich”. Use English for project documentation, application screens, tutor responses, new files and folders, code comments, and public release notes. Keep imported course material and existing user content in their original form. Preserve compatibility with older data, backups, and credentials.
 
-- Halte alle Inhalte aus `workplace/` aus Commits, Pushes, Release-Archiven, EXE-Dateien, Screenshots für die Veröffentlichung und automatisch erzeugten Testdaten heraus. Verwende niemals `git add -f` für diesen Ordner.
-- In das öffentliche Projekt gehören Programmcode, Projektdokumentation, selbst erstellte Testdaten und Materialien, deren Weitergabe ausdrücklich freigegeben ist. Bei fremden Inhalten dokumentiere Herkunft, Lizenz und erforderliche Namensnennung. Bei unklarer Freigabe bleibt die Datei in `workplace/`.
-- Verwende für öffentliche Beispiele synthetische Daten. API-Schlüssel gehören in die Anmeldeinformationsverwaltung. Prüfe auch Dateinamen, Dokumentmetadaten und sichtbare Inhalte von Bildern.
-- Prüfe vor einem Commit oder einer Veröffentlichung die vorgemerkte Dateiliste und den vorgesehenen Release-Inhalt. Prüfe mit `git ls-files -- workplace`, ob Git bereits Dateien aus dem Arbeitsordner verfolgt. Bei Treffern halte den Commit oder die Veröffentlichung an und kläre die Fundstelle. Die Ignore-Regel wirkt nur für Dateien, die Git noch nicht verfolgt.
-- Bei einer neuen Veröffentlichung aus einem alten Arbeitsordner starte mit einem frischen Git-Verlauf und kopiere nur einzeln geprüfte Dateien. Behandle den alten `.git`-Ordner, lokale Build-Caches und Testexporte als Arbeitsmaterial.
+## Private work materials
+
+Put private PDFs, third-party design references, draft screenshots, test exports, and personal data in workplace/. Keep /workplace/ in .gitignore. Keep its contents out of commits, pushes, release archives, executable bundles, screenshots for publication, and generated fixtures. Never force-add this folder.
+
+Publish project code, documentation, synthetic examples, and materials cleared for redistribution. Record the source, licence and required attribution for any third-party material. Store API keys in Windows Credential Manager.
+
+Before committing or releasing, review the staged files and the release package. Run git ls-files -- workplace and resolve any matches before publication. For a fresh public repository, copy only reviewed files and start with new Git history. Keep private PDFs, build caches and test exports outside public history.

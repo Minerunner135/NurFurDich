@@ -8,7 +8,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace NurFurDich;
+namespace JustForYou;
 
 internal static class SmokeTest
 {
@@ -31,12 +31,12 @@ internal static class SmokeTest
         Require(goals.Any(g => g.Page == 62 && g.Text.Contains("Subnetzmaske") && g.Text.Contains("und korrekt anwenden")),
             "A wrapped learning goal was split into two.");
         var store = new StudyStore(root);
-        var module = new Workspace { Name = "INF_Modul 117" };
+        var module = new Workspace { Name = "Networking module" };
         store.Data.Workspaces.Add(module);
         store.Data.ActiveWorkspace = module.Id;
         store.CommitImport(module, [imported]);
         var sourceGoal = module.Goals.First(g => g.Page == 13);
-        var references = Documents.FindSources(module, "Netzwerk Subnetze", sourceGoal);
+        var references = Documents.FindSources(module, "Network subnets", sourceGoal);
         Require(references.Count != 0 && references[0].Source.Page == 13, "Goal page not found.");
         var bitmap = await MainWindow.RenderPdfPage(store.PdfPath(imported.Material.Id), 13);
         Require(bitmap.PixelWidth == 960 && bitmap.PixelHeight > 600, "Native PDF page rendering failed.");
@@ -49,29 +49,29 @@ internal static class SmokeTest
         using var client = new HttpClient(handler);
         var gateway = new OpenAi(store, client, () => "test-key");
         string? streamed = null;
-        var reply = await gateway.Send("Bewertungsanfrage zu einem lokalen Testbeleg", 1, true, CancellationToken.None,
+        var reply = await gateway.Send("Assessmentsanfrage zu einem lokalen Testbeleg", 1, true, CancellationToken.None,
             text => streamed = text);
         Require(reply.Score == 2 && reply.Sources.SequenceEqual([1]), "Assessment or citation validation failed.");
-        Require(streamed == "Gut erklärt.\nWeiter so.", "Streamed text was not decoded.");
+        Require(streamed == "Explained well.\nKeep going.", "Streamed text was not decoded.");
         Require(gateway.Used == 0.0002m, "Actual usage did not settle the reservation.");
         var spent = gateway.Used;
         settings.Budget = spent;
         try
         {
-            await gateway.Send("Budget prüfen", 0, false, CancellationToken.None);
+            await gateway.Send("Check budget", 0, false, CancellationToken.None);
             throw new InvalidDataException("The budget did not stop the API call.");
         }
-        catch (InvalidOperationException error) when (error.Message.Contains("Monatsbudget")) { }
+        catch (InvalidOperationException error) when (error.Message.Contains("monthly budget")) { }
         Require(handler.Calls == 1, "The budget check allowed a second transport call.");
 
-        module.Evidence.Add(new Evidence(sourceGoal.Id, "Testantwort", reply.Score, reply.Feedback, DateTimeOffset.Now));
+        module.Evidence.Add(new Evidence(sourceGoal.Id, "Test answer", reply.Score, reply.Feedback, DateTimeOffset.Now));
         store.Save();
         var reopened = new StudyStore(root);
         Require(reopened.Data.Workspaces.Single().Evidence.Single().GoalId == sourceGoal.Id, "Learning evidence did not survive reopen.");
         var export = Path.Combine(root, "Export.zip");
         reopened.Export(module, export);
         using (var archive = ZipFile.OpenRead(export))
-            Require(archive.Entries.Count == 2 && archive.GetEntry("Arbeitsbereich.json") is not null, "Export is incomplete.");
+            Require(archive.Entries.Count == 2 && archive.GetEntry("Workspace.json") is not null, "Export is incomplete.");
         var restored = reopened.Restore(export);
         Require(restored.Id != module.Id && restored.Evidence.Single().GoalId == restored.Goals.First(g => g.Page == 13).Id
             && File.Exists(reopened.PdfPath(restored.Materials.Single().Id)), "ZIP restore failed.");
@@ -79,21 +79,21 @@ internal static class SmokeTest
         Require(reopened.Data.Workspaces.Count == 1 && !File.Exists(reopened.PdfPath(restored.Materials.Single().Id)),
             "Delete did not remove the restored original.");
         var demo = reopened.Data.Workspaces.Single();
-        var demoChat = new Conversation { Title = "Netzwerktopologien vergleichen" };
-        demoChat.Messages.Add(new ChatMessage("Du", "Wie unterscheiden sich Stern- und Ringtopologie?", []));
-        demoChat.Messages.Add(new ChatMessage("Tutor", "**Sterntopologie**\nAlle Endgeräte sind mit einem zentralen Knoten verbunden. Fällt eine einzelne Leitung aus, bleiben die anderen Verbindungen erhalten.\n\n**Ringtopologie**\nDie Knoten bilden einen geschlossenen Ring. Wie das Netz auf eine Unterbrechung reagiert, hängt vom Verfahren und von der vorhandenen Redundanz ab.\n\nWelche Auswirkung hätte der Ausfall des zentralen Switches im Stern?", [new SourceRef(imported.Material.Id,13)]));
+        var demoChat = new Conversation { Title = "Compare network topologies" };
+        demoChat.Messages.Add(new ChatMessage("You", "How do star and ring topologies differ?", []));
+        demoChat.Messages.Add(new ChatMessage("Tutor", "**Star topology**\nEach device connects to a central node. If one cable fails, the other connections remain available.\n\n**Ring topology**\nThe nodes form a closed ring. The effect of a break depends on the protocol and redundancy.\n\nWhat would happen if the central switch in a star failed?", [new SourceRef(imported.Material.Id,13)]));
         demo.Chats.Add(demoChat);
         var window = new MainWindow(reopened);
         window.Show();
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         window.VerifyLibraryControls();
-        window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "lernchat.png"));
-        window.CaptureForReview("Lernziele", Path.Combine(Path.GetDirectoryName(report)!, "lernziele.png"),
+        window.CaptureForReview("Study chat", Path.Combine(Path.GetDirectoryName(report)!, "study-chat.png"));
+        window.CaptureForReview("Learning objectives", Path.Combine(Path.GetDirectoryName(report)!, "learning-objectives.png"),
             new SourceRef(imported.Material.Id, 13), bitmap);
-        window.CaptureForReview("Einstellungen", Path.Combine(Path.GetDirectoryName(report)!, "einstellungen.png"));
-        window.CaptureForReview("Wiederholen", Path.Combine(Path.GetDirectoryName(report)!, "wiederholen.png"));
+        window.CaptureForReview("Settings", Path.Combine(Path.GetDirectoryName(report)!, "settings.png"));
+        window.CaptureForReview("Review", Path.Combine(Path.GetDirectoryName(report)!, "review.png"));
         window.Width = 820;
-        window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "schmal.png"), width: 820);
+        window.CaptureForReview("Study chat", Path.Combine(Path.GetDirectoryName(report)!, "narrow.png"), width: 820);
         window.Close();
         File.WriteAllText(report, $"PASS — {goals.Length} extracted learning goals; PDF page 13; source ranking; mocked API, citations, budget; local persistence; ZIP export, restore and delete; WPF render.");
     }
@@ -117,7 +117,7 @@ internal static class SmokeTest
             Require(sent.RootElement.GetProperty("stream").GetBoolean(), "Streaming must be enabled.");
             Require(sent.RootElement.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean(),
                 "Structured output must be strict.");
-            const string modelOutput = "{\"text\":\"Gut erklärt.\\nWeiter so.\",\"sources\":[1,9,1],\"score\":2,\"feedback\":\"Die Grundidee ist korrekt.\"}";
+            const string modelOutput = "{\"text\":\"Explained well.\\nKeep going.\",\"sources\":[1,9,1],\"score\":2,\"feedback\":\"The main idea is correct.\"}";
             var result = JsonSerializer.Serialize(new
             {
                 type = "response.completed",
@@ -140,22 +140,22 @@ public partial class MainWindow
 {
     internal void VerifyLibraryControls()
     {
-        HistoryFilter.Text = "Kein Treffer für diese Eingabe";
+        HistoryFilter.Text = "A search that matches nothing";
         if (ChatList.Children.OfType<System.Windows.Controls.Button>().Any(b => b.IsVisible))
-            throw new InvalidOperationException("Verlaufsfilter fehlgeschlagen.");
+            throw new InvalidOperationException("Conversation filtering failed.");
         HistoryFilter.Clear();
         ToggleLibrary(this, new RoutedEventArgs());
-        if (LibraryWidth.Width.Value != 0) throw new InvalidOperationException("Sidebar schliesst nicht.");
+        if (LibraryWidth.Width.Value != 0) throw new InvalidOperationException("The sidebar did not close.");
         ToggleLibrary(this, new RoutedEventArgs());
-        foreach (var title in new[] { "Materialien", "Wiederholen", "Lernstand", "Lernziele", "Lernchat" })
+        foreach (var title in new[] { "Materials", "Review", "Progress", "Learning objectives", "Study chat" })
         {
             var button = Navigation.Children.OfType<System.Windows.Controls.Button>().Single(b =>
                 System.Windows.Automation.AutomationProperties.GetName(b).EndsWith("  " + title, StringComparison.Ordinal));
             button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             if (page != title || PageHost.Content is null) throw new InvalidOperationException("Navigation: " + title);
         }
-        PutInComposer("Frage zum Test");
-        if (draft != "Frage zum Test") throw new InvalidOperationException("Chat-Eingabe fehlgeschlagen.");
+        PutInComposer("Practice question");
+        if (draft != "Practice question") throw new InvalidOperationException("Chat input failed.");
         PutInComposer("");
     }
 

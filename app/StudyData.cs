@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
-namespace NurFurDich;
+namespace JustForYou;
 
 internal sealed class StudyData
 {
@@ -45,7 +45,7 @@ internal sealed record ApiCharge(Guid Id, string Month, decimal Amount);
 
 internal sealed class Conversation
 {
-    public string Title { get; set; } = "Neuer Chat";
+    public string Title { get; set; } = "New chat";
     public List<ChatMessage> Messages { get; set; } = [];
 }
 
@@ -70,10 +70,10 @@ internal sealed class StudyStore
     {
         Directory.CreateDirectory(root);
         materialsPath = Directory.CreateDirectory(Path.Combine(root, "PDF")).FullName;
-        statePath = Path.Combine(root, "Arbeitsbereiche.json");
+        statePath = Path.Combine(root, StoragePaths.StateFile);
         Data = File.Exists(statePath)
             ? JsonSerializer.Deserialize<StudyData>(File.ReadAllText(statePath))
-                ?? throw new InvalidDataException("Der lokale Datenbestand ist leer.")
+                ?? throw new InvalidDataException("The local data file is empty.")
             : new StudyData();
     }
 
@@ -138,7 +138,7 @@ internal sealed class StudyStore
             using (var stream = new FileStream(temporary, FileMode.CreateNew))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
             {
-                using (var entry = archive.CreateEntry("Arbeitsbereich.json").Open())
+                using (var entry = archive.CreateEntry("Workspace.json").Open())
                     JsonSerializer.Serialize(entry, workspace, Json);
                 foreach (var material in workspace.Materials)
                     archive.CreateEntryFromFile(PdfPath(material.Id), $"PDF/{material.Id:N}.pdf");
@@ -151,14 +151,14 @@ internal sealed class StudyStore
     public Workspace Restore(string path)
     {
         using var archive = ZipFile.OpenRead(path);
-        var metadata = archive.GetEntry("Arbeitsbereich.json");
+        var metadata = archive.GetEntry("Workspace.json") ?? archive.GetEntry("Arbeitsbereich.json");
         if (metadata is null || metadata.Length > 60_000_000)
-            throw new InvalidDataException("Die Sicherung enthält keine lesbaren Arbeitsbereichsdaten.");
+            throw new InvalidDataException("The backup contains no readable workspace data.");
         using var json = metadata.Open();
-        var item = JsonSerializer.Deserialize<Workspace>(json) ?? throw new InvalidDataException("Die Sicherung ist leer.");
+        var item = JsonSerializer.Deserialize<Workspace>(json) ?? throw new InvalidDataException("The backup is empty.");
         if (string.IsNullOrWhiteSpace(item.Name) || item.Materials.Count > 60 ||
             item.Materials.Select(m => m.Id).Distinct().Count() != item.Materials.Count)
-            throw new InvalidDataException("Die Sicherung enthält ungültige Materialien.");
+            throw new InvalidDataException("The backup contains invalid materials.");
 
         var ids = new Dictionary<Guid, Guid>();
         var files = new List<Guid>();
@@ -170,7 +170,7 @@ internal sealed class StudyStore
             {
                 var entry = archive.GetEntry($"PDF/{material.Id:N}.pdf");
                 if (entry is null || entry.Length is <= 0 or > 40 * 1024 * 1024)
-                    throw new InvalidDataException("In der Sicherung fehlt ein gültiges PDF.");
+                    throw new InvalidDataException("The backup is missing a valid PDF.");
                 var newId = Guid.NewGuid();
                 files.Add(newId);
                 using (var source = entry.Open())
@@ -179,7 +179,7 @@ internal sealed class StudyStore
                 using (var restored = File.OpenRead(PdfPath(newId)))
                 {
                     if (Convert.ToHexString(SHA256.HashData(restored)) != material.Hash)
-                        throw new InvalidDataException("Ein PDF stimmt nicht mit der gespeicherten Prüfsumme überein.");
+                        throw new InvalidDataException("A PDF does not match its saved checksum.");
                 }
                 ids.Add(material.Id, newId);
                 material.Id = newId;
@@ -212,6 +212,8 @@ internal static partial class Documents
     private const int MaxPages = 750;
     private static readonly HashSet<string> CommonTerms = new(StringComparer.OrdinalIgnoreCase)
     {
+        "about", "answer", "could", "describe", "explain", "from", "learning", "objective",
+        "question", "should", "these", "this", "those", "what", "with", "would",
         "anhand", "aufgabe", "beispiel", "beispielen", "beurteilen", "bewerte", "bitte",
         "diese", "diesem", "diesen", "dieses", "erkläre", "erklären", "frage", "hilfe",
         "kann", "kannst", "kontrollfrage", "lernziel", "meine", "nennen", "sowie", "stelle", "thema",
@@ -222,12 +224,12 @@ internal static partial class Documents
     {
         using var source = File.OpenRead(path);
         if (source.Length is <= 0 or > MaxFileSize)
-            throw new InvalidDataException("PDFs müssen zwischen 1 Byte und 40 MB gross sein.");
+            throw new InvalidDataException("PDFs must be between 1 byte and 40 MB.");
         var bytes = new byte[(int)source.Length];
         source.ReadExactly(bytes);
         using var pdf = PdfDocument.Open(bytes);
         if (pdf.NumberOfPages > MaxPages)
-            throw new InvalidDataException($"Ein PDF darf höchstens {MaxPages} Seiten enthalten.");
+            throw new InvalidDataException($"A PDF may contain up to {MaxPages} pages.");
 
         var material = new Material
         {
@@ -238,7 +240,7 @@ internal static partial class Documents
         {
             var content = ContentOrderTextExtractor.GetText(page).Trim();
             if (content.Length > 80_000)
-                throw new InvalidDataException("Eine PDF-Seite enthält mehr als 80'000 Zeichen.");
+                throw new InvalidDataException("A PDF page contains more than 80,000 characters.");
             material.Pages.Add(content);
         }
         return (material, bytes);
@@ -321,13 +323,13 @@ internal static partial class Documents
         return text.Substring(start, 1800);
     }
 
-    [GeneratedRegex(@"(?im)^[\p{Z}\t]*(?:\d+(?:\.\d+)*[\p{Z}\t]+)?(?:lernziele?|das lernst du)(?:[\p{Z}\t]+[^\r\n]{1,75})?[\p{Z}\t]*[:.]?[\p{Z}\t]*\r?$")]
+    [GeneratedRegex(@"(?im)^[\p{Z}\t]*(?:\d+(?:\.\d+)*[\p{Z}\t]+)?(?:learning objectives?|learning outcomes?|lernziele?|das lernst du)(?:[\p{Z}\t]+[^\r\n]{1,75})?[\p{Z}\t]*[:.]?[\p{Z}\t]*\r?$")]
     private static partial Regex GoalHeading();
 
     [GeneratedRegex(@"(?m)^[^\S\r\n]*\S[^\r\n]*")]
     private static partial Regex UnmarkedLine();
 
-    [GeneratedRegex(@"(?i)\b(?:nennen|beschreiben|erklären|erläutern|benennen|vergleichen|unterscheiden|zuordnen|anwenden|berechnen|konfigurieren|identifizieren|begründen|skizzieren)$")]
+    [GeneratedRegex(@"(?i)\b(?:describe|explain|identify|compare|apply|calculate|configure|justify|nennen|beschreiben|erklären|erläutern|benennen|vergleichen|unterscheiden|zuordnen|anwenden|berechnen|konfigurieren|identifizieren|begründen|skizzieren)$")]
     private static partial Regex GoalVerb();
 
     [GeneratedRegex(@"(?m)^[ \t]*(?:[•●▪‣–*\-]|\d{1,2}[.)])[ \t]*(\S[^\r\n]+)")]
