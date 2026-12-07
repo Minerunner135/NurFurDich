@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+.vs/
+/.nuget/
+/.build/
+/Codex ressources
+
+/workplace/
+/REFERENCES/
+/release/vorschau/
+/Codex ressources/design references/
+/Codex ressources/Musterpdf - Entwicklungs-Beispiels-Lehrmittel/
