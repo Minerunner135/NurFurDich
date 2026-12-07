@@ -1,5 +1,7 @@
 # Nur Für Dich
 
+**Early alpha.** Nur Für Dich is a Windows app in active development. Its goal is to help IT apprentices turn their own course PDFs into practice sessions and see what to review next. The current release is available for testing and some features are still incomplete.
+
 ## Why I built Nur Für Dich
 
 I’m an IT apprentice in Switzerland. I built Nur Für Dich because after reading a course PDF, I often knew which pages I’d covered but had no clear idea what I could explain from memory. When I import a PDF, the app automatically pulls out the learning objectives it finds and brings them together in a list I can work through. Each objective links back to the original page.
@@ -20,7 +22,7 @@ Use Windows 11 or Windows 10 version 2004 or later on an x64 PC.
 2. Extract the ZIP into a local folder.
 3. Open `NurFurDich.exe` inside the extracted folder. The executable is unsigned and includes the .NET runtime.
 
-The rest of this README describes the current source build, which produces `JustForYou.exe`. The published alpha predates some features described below.
+The published alpha predates some features described below. The current source build has a German study chat and tutor, with English settings and documentation.
 
 ### First study session
 
@@ -34,17 +36,17 @@ Text search requires selectable text. You can view scanned pages in the app. I p
 
 In **Settings**, enter your OpenAI API key, the model ID, the input and output prices in USD per million tokens, and a monthly budget in USD. Use the current prices for your selected model. The app checks an estimated request cost against the remaining budget before sending. [OpenAI API pricing](https://openai.com/api/pricing/)
 
-Enable source sharing to let the tutor use its built-in, read-only MCP search tool. It can look up PDF excerpts in the active workspace and cite those pages. The tool runs inside the app, and selected excerpts go to OpenAI. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/JustForYou-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
+Open **Lernchat → MCP: Aus**, then select **Enable MCP source search** to let the tutor use its built-in, read-only MCP tool. It can look up PDF excerpts in the active workspace and cite those pages. The tool runs inside the app, and selected excerpts go to OpenAI. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/NurFurDich-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
 
 ### Build from source
 
 Install the .NET 10 SDK on Windows. From the repository root, run:
 
 ```powershell
-dotnet publish app/JustForYou.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o .build/publish
+dotnet publish app/NurFurDich.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o .build/publish
 ```
 
-Run `.\.build\publish\JustForYou.exe` from the repository root. The project uses C#, WPF, PdfPig for PDF text extraction, and the OpenAI Responses API for the tutor.
+Run `.\.build\publish\NurFurDich.exe` from the repository root. The project uses C#, WPF, PdfPig for PDF text extraction, and the OpenAI Responses API for the tutor.
 
 ## License
 
