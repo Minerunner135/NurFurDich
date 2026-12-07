@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
-namespace JustForYou;
+namespace NurFurDich;
 
 internal sealed class StudyData
 {
@@ -21,6 +21,7 @@ internal sealed class Workspace
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
     public List<Material> Materials { get; set; } = [];
+    // Keep legacy study records available for workspace and backup round trips.
     public List<StudyGoal> Goals { get; set; } = [];
     public List<Conversation> Chats { get; set; } = [];
     public List<Evidence> Evidence { get; set; } = [];
@@ -45,13 +46,15 @@ internal sealed record ApiCharge(Guid Id, string Month, decimal Amount);
 
 internal sealed class Conversation
 {
-    public string Title { get; set; } = "New chat";
+    public string Title { get; set; } = "Neuer Chat";
     public List<ChatMessage> Messages { get; set; } = [];
 }
 
 internal sealed class ApiSettings
 {
     public string Model { get; set; } = "gpt-5.4-mini";
+    public bool UseChatGptPlan { get; set; }
+    public string ChatGptModel { get; set; } = "";
     public decimal Budget { get; set; }
     public decimal InputPrice { get; set; }
     public decimal OutputPrice { get; set; }
@@ -62,7 +65,7 @@ internal sealed class ApiSettings
 internal sealed class StudyStore
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    private readonly string statePath;
+    internal string StatePath { get; }
     private readonly string materialsPath;
     public StudyData Data { get; }
 
@@ -70,29 +73,28 @@ internal sealed class StudyStore
     {
         Directory.CreateDirectory(root);
         materialsPath = Directory.CreateDirectory(Path.Combine(root, "PDF")).FullName;
-        statePath = Path.Combine(root, StoragePaths.StateFile);
-        Data = File.Exists(statePath)
-            ? JsonSerializer.Deserialize<StudyData>(File.ReadAllText(statePath))
+        StatePath = Path.Combine(root, StoragePaths.StateFile);
+        Data = File.Exists(StatePath)
+            ? JsonSerializer.Deserialize<StudyData>(File.ReadAllText(StatePath))
                 ?? throw new InvalidDataException("The local data file is empty.")
             : new StudyData();
     }
 
     public void Save()
     {
-        var temporary = statePath + ".tmp";
+        var temporary = StatePath + ".tmp";
         using (var stream = File.Create(temporary))
         {
             JsonSerializer.Serialize(stream, Data, Json);
             stream.Flush(flushToDisk: true);
         }
-        File.Move(temporary, statePath, overwrite: true);
+        File.Move(temporary, StatePath, overwrite: true);
     }
 
     public string PdfPath(Guid id) => Path.Combine(materialsPath, id.ToString("N") + ".pdf");
 
     public void CommitImport(Workspace workspace, IReadOnlyList<(Material Material, byte[] Pdf)> incoming)
     {
-        var goals = incoming.SelectMany(item => Documents.ExtractGoals(item.Material)).ToList();
         var written = new List<Guid>();
         try
         {
@@ -102,13 +104,11 @@ internal sealed class StudyStore
                 File.WriteAllBytes(PdfPath(item.Material.Id), item.Pdf);
             }
             workspace.Materials.AddRange(incoming.Select(item => item.Material));
-            workspace.Goals.AddRange(goals);
             Save();
         }
         catch
         {
             workspace.Materials.RemoveAll(material => written.Contains(material.Id));
-            workspace.Goals.RemoveAll(goal => written.Contains(goal.MaterialId));
             foreach (var id in written) File.Delete(PdfPath(id));
             throw;
         }
@@ -246,59 +246,10 @@ internal static partial class Documents
         return (material, bytes);
     }
 
-    public static IEnumerable<StudyGoal> ExtractGoals(Material material)
-    {
-        for (var n = 0; n < material.Pages.Count; n++)
-        {
-            var page = material.Pages[n];
-            var heading = GoalHeading().Matches(page).Cast<Match>().LastOrDefault();
-            if (heading is null) continue;
-            var rest = page[(heading.Index + heading.Length)..];
-            var bullets = GoalBullet().Matches(rest);
-            var texts = bullets.Count > 0 && bullets[0].Index < 180
-                ? bullets.Cast<Match>().TakeWhile((line, i) =>
-                    i == 0 || line.Index - bullets[i - 1].Index < 400).Take(12)
-                    .Select(line => line.Groups[1].Value.Trim())
-                : ReadUnmarkedGoals(rest);
-            foreach (var exact in texts)
-            {
-                if (exact.Length >= 12)
-                    yield return new StudyGoal(Guid.NewGuid(), material.Id, n + 1, exact);
-            }
-        }
-    }
-
-    private static IEnumerable<string> ReadUnmarkedGoals(string section)
-    {
-        var excerpt = UnmarkedLine().Matches(section).Cast<Match>().Take(14).ToArray();
-        int? first = null;
-        for (var index = 0; index < excerpt.Length; index++)
-        {
-            var line = excerpt[index];
-            var text = line.Value.Trim();
-            if (first is null && text.Length < 36 && !text.EndsWith('.') && !text.EndsWith('-'))
-                yield break;
-            if (text.Length > 70 && !text.EndsWith('.') && !text.EndsWith('-')
-                && text.Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1].Length < 3)
-            {
-                // A line clipped at the PDF margin may end inside a word. Keep the original page available.
-                first = null;
-                continue;
-            }
-            first ??= line.Index;
-            bool continues = index + 1 < excerpt.Length && char.IsLower(excerpt[index + 1].Value.TrimStart()[0]);
-            if ((text.EndsWith('.') || (!continues && GoalVerb().IsMatch(text))) && line.Index + line.Length - first.Value <= 450)
-            {
-                yield return section[first.Value..(line.Index + line.Length)].Trim();
-                first = null;
-            }
-        }
-    }
-
     public static List<(SourceRef Source, string Name, string Excerpt)> FindSources(
-        Workspace workspace, string query, StudyGoal? goal)
+        Workspace workspace, string query)
     {
-        var terms = Words().Matches(query + " " + goal?.Text)
+        var terms = Words().Matches(query)
             .Select(m => m.Value).Where(term => !CommonTerms.Contains(term))
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToArray();
         return workspace.Materials
@@ -306,7 +257,6 @@ internal static partial class Documents
             {
                 Material = m, Page = p + 1, Text = text,
                 Score = terms.Count(term => text.Contains(term, StringComparison.OrdinalIgnoreCase))
-                        + (goal is not null && m.Id == goal.MaterialId && p + 1 == goal.Page ? 100 : 0)
             }))
             .Where(row => row.Score > 0 && row.Text.Length != 0)
             .OrderByDescending(row => row.Score).Take(4)
@@ -322,18 +272,6 @@ internal static partial class Documents
         var start = Math.Clamp(match - 250, 0, text.Length - 1800);
         return text.Substring(start, 1800);
     }
-
-    [GeneratedRegex(@"(?im)^[\p{Z}\t]*(?:\d+(?:\.\d+)*[\p{Z}\t]+)?(?:learning objectives?|learning outcomes?|lernziele?|das lernst du)(?:[\p{Z}\t]+[^\r\n]{1,75})?[\p{Z}\t]*[:.]?[\p{Z}\t]*\r?$")]
-    private static partial Regex GoalHeading();
-
-    [GeneratedRegex(@"(?m)^[^\S\r\n]*\S[^\r\n]*")]
-    private static partial Regex UnmarkedLine();
-
-    [GeneratedRegex(@"(?i)\b(?:describe|explain|identify|compare|apply|calculate|configure|justify|nennen|beschreiben|erklären|erläutern|benennen|vergleichen|unterscheiden|zuordnen|anwenden|berechnen|konfigurieren|identifizieren|begründen|skizzieren)$")]
-    private static partial Regex GoalVerb();
-
-    [GeneratedRegex(@"(?m)^[ \t]*(?:[•●▪‣–*\-]|\d{1,2}[.)])[ \t]*(\S[^\r\n]+)")]
-    private static partial Regex GoalBullet();
 
     [GeneratedRegex(@"[\p{L}\d]{4,}")]
     private static partial Regex Words();

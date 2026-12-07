@@ -2,7 +2,7 @@
 
 ## Project language
 
-Keep the product name “Nur Für Dich”. Use English for project documentation, application screens, tutor responses, new files and folders, code comments, and public release notes. Keep imported course material and existing user content in their original form. Preserve compatibility with older data, backups, and credentials.
+Keep the product name “Nur Für Dich”. Use the original product name in filenames as NurFurDich. The study chat and tutor replies use German with Swiss spelling. Use English for other application screens, project documentation, new generic files and folders, code comments, and public release notes. Keep imported course material and existing user content in their original form. Preserve compatibility with older data, backups, and credentials.
 
 ## Private work materials
 

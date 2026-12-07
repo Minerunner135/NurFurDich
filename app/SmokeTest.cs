@@ -5,10 +5,12 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace JustForYou;
+namespace NurFurDich;
 
 internal static class SmokeTest
 {
@@ -21,23 +23,13 @@ internal static class SmokeTest
         preview.Frames.Add(BitmapFrame.Create(originalPage));
         using (var imageFile = File.Create(Path.Combine(Path.GetDirectoryName(report)!, "original-13.png")))
             preview.Save(imageFile);
-        var goals = Documents.ExtractGoals(imported.Material).ToArray();
-        Require(imported.Material.Pages.Count == 114, "Expected 114 pages.");
-        if (!goals.Any(g => g.Page == 13))
-            throw new InvalidDataException("Expected original learning goals on page 13. Extracted page follows.\n" +
-                imported.Material.Pages[12]);
-        Require(goals.All(g => imported.Material.Pages[g.Page - 1].Contains(g.Text, StringComparison.Ordinal)),
-            "An extracted goal is not in the source text.");
-        Require(goals.Any(g => g.Page == 62 && g.Text.Contains("Subnetzmaske") && g.Text.Contains("und korrekt anwenden")),
-            "A wrapped learning goal was split into two.");
         var store = new StudyStore(root);
         var module = new Workspace { Name = "Networking module" };
         store.Data.Workspaces.Add(module);
         store.Data.ActiveWorkspace = module.Id;
         store.CommitImport(module, [imported]);
-        var sourceGoal = module.Goals.First(g => g.Page == 13);
-        var references = Documents.FindSources(module, "Network subnets", sourceGoal);
-        Require(references.Count != 0 && references[0].Source.Page == 13, "Goal page not found.");
+        Require(module.Goals.Count == 0, "The PDF import generated learning objectives.");
+        var source = new SourceRef(imported.Material.Id, 13);
         var bitmap = await MainWindow.RenderPdfPage(store.PdfPath(imported.Material.Id), 13);
         Require(bitmap.PixelWidth == 960 && bitmap.PixelHeight > 600, "Native PDF page rendering failed.");
 
@@ -49,25 +41,27 @@ internal static class SmokeTest
         using var client = new HttpClient(handler);
         var gateway = new OpenAi(store, client, () => "test-key");
         string? streamed = null;
-        var reply = await gateway.Send("Assessmentsanfrage zu einem lokalen Testbeleg", 1, true, CancellationToken.None,
-            text => streamed = text);
-        Require(reply.Score == 2 && reply.Sources.SequenceEqual([1]), "Assessment or citation validation failed.");
+        var reply = await gateway.Send("Frage zu einem lokalen Testbeleg", CancellationToken.None,
+            text => streamed = text, citationCount: () => 1);
+        Require(reply.Sources.SequenceEqual([1]), "Citation validation failed.");
         Require(streamed == "Explained well.\nKeep going.", "Streamed text was not decoded.");
         Require(gateway.Used == 0.0002m, "Actual usage did not settle the reservation.");
         var spent = gateway.Used;
         settings.Budget = spent;
         try
         {
-            await gateway.Send("Check budget", 0, false, CancellationToken.None);
+            await gateway.Send("Check budget", CancellationToken.None);
             throw new InvalidDataException("The budget did not stop the API call.");
         }
         catch (InvalidOperationException error) when (error.Message.Contains("monthly budget")) { }
         Require(handler.Calls == 1, "The budget check allowed a second transport call.");
 
-        module.Evidence.Add(new Evidence(sourceGoal.Id, "Test answer", reply.Score, reply.Feedback, DateTimeOffset.Now));
+        var legacyGoal = new StudyGoal(Guid.NewGuid(), imported.Material.Id, 13, "Previously saved objective");
+        module.Goals.Add(legacyGoal);
+        module.Evidence.Add(new Evidence(legacyGoal.Id, "Previously saved answer", 2, "Saved feedback", DateTimeOffset.Now));
         store.Save();
         var reopened = new StudyStore(root);
-        Require(reopened.Data.Workspaces.Single().Evidence.Single().GoalId == sourceGoal.Id, "Learning evidence did not survive reopen.");
+        Require(reopened.Data.Workspaces.Single().Evidence.Single().GoalId == legacyGoal.Id, "Learning evidence did not survive reopen.");
         var export = Path.Combine(root, "Export.zip");
         reopened.Export(module, export);
         using (var archive = ZipFile.OpenRead(export))
@@ -87,15 +81,13 @@ internal static class SmokeTest
         window.Show();
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         window.VerifyLibraryControls();
-        window.CaptureForReview("Study chat", Path.Combine(Path.GetDirectoryName(report)!, "study-chat.png"));
-        window.CaptureForReview("Learning objectives", Path.Combine(Path.GetDirectoryName(report)!, "learning-objectives.png"),
-            new SourceRef(imported.Material.Id, 13), bitmap);
+        window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "study-chat.png"));
+        window.CaptureForReview("Materials", Path.Combine(Path.GetDirectoryName(report)!, "materials.png"), source, bitmap);
         window.CaptureForReview("Settings", Path.Combine(Path.GetDirectoryName(report)!, "settings.png"));
-        window.CaptureForReview("Review", Path.Combine(Path.GetDirectoryName(report)!, "review.png"));
         window.Width = 820;
-        window.CaptureForReview("Study chat", Path.Combine(Path.GetDirectoryName(report)!, "narrow.png"), width: 820);
+        window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "narrow.png"), width: 820);
         window.Close();
-        File.WriteAllText(report, $"PASS — {goals.Length} extracted learning goals; PDF page 13; source ranking; mocked API, citations, budget; local persistence; ZIP export, restore and delete; WPF render.");
+        File.WriteAllText(report, "PASS — PDF import and rendering; mocked API, citations, budget; legacy records survive local storage and ZIP restore; WPF render.");
     }
 
     internal static async Task VerifyStudyTools(string root)
@@ -105,30 +97,94 @@ internal static class SmokeTest
         store.Data.Api.InputPrice = 1;
         store.Data.Api.OutputPrice = 1;
         var material = new Material { Name = "Practice", Pages = ["Subnetting divides a network into smaller networks."] };
-        var workspace = new Workspace { Materials = [material] };
+        var workspace = new Workspace();
+        store.Data.Workspaces.Add(workspace);
+        material.Pages.Add("Learning objectives\n- Describe the LAN topology.");
+        store.CommitImport(workspace, [(material, new byte[] { 1 })]);
+        Require(workspace.Goals.Count == 0 && workspace.Evidence.Count == 0, "Import created study records.");
+        Require(new StudyStore(Path.Combine(root, "mcp")).Data.Workspaces.Single().Goals.Count == 0,
+            "Import persisted generated learning objectives.");
         List<(SourceRef Source, string Name, string Excerpt)> sources = [];
-        var tools = new StudyTools(workspace, null, sources);
+        store.Data.Workspaces.Add(new Workspace { Materials =
+            [new Material { Name = "Unrelated", Pages = ["Subnetting. Private fixture from a different workspace."] }] });
+        store.Save();
+        await using var tools = StudyTools.Start(store, workspace, sources);
+        Require(tools.ServerProcessId != Environment.ProcessId, "The MCP server must run in a separate process.");
         using var handler = new ToolEndpoint();
         using var client = new HttpClient(handler);
         var api = new OpenAi(store, client, () => "test-key");
-        var answer = await api.Send("What is subnetting?", 0, false, CancellationToken.None,
-            studyTools: tools, citationCount: () => sources.Count);
+        var toolSignals = 0;
+        var answer = await api.Send("What is subnetting?", CancellationToken.None,
+            studyTools: tools, citationCount: () => sources.Count, onStudyTool: () => toolSignals++);
         Require(answer.Sources.SequenceEqual([1]) && sources.Single().Source == new SourceRef(material.Id, 1),
             "MCP lookup did not yield a valid citation.");
         Require(handler.Calls == 2 && store.Data.Charges.Count == 2, "Each request must be budgeted.");
+        Require(toolSignals == 1 && tools.WasCalled, "One MCP activity notification was expected.");
+
+        store.Data.Api.UseChatGptPlan = true;
+        store.Data.Api.Budget = 0;
+        store.Data.Api.ChatGptModel = "test-plan-model";
+        sources.Clear();
+        await using var planTools = StudyTools.Start(store, workspace, sources);
+        using var planHandler = new ToolEndpoint(plan: true);
+        using var planClient = new HttpClient(planHandler);
+        var planGateway = new OpenAi(store, planClient,
+            () => throw new InvalidDataException("The plan route tried to read an API key."),
+            _ => Task.FromResult("test-plan-token"));
+        var planAnswer = await planGateway.Send("What is subnetting?", CancellationToken.None,
+            studyTools: planTools, citationCount: () => sources.Count);
+        Require(planAnswer.Sources.SequenceEqual([1]) && planTools.WasCalled, "The plan route lost its MCP source citation.");
+        Require(planHandler.Calls == 2 && store.Data.Charges.Count == 2, "The ChatGPT plan route changed the API ledger.");
+        planHandler.Refuse = true;
+        try
+        {
+            await planGateway.Send("Check plan limit", CancellationToken.None);
+            throw new InvalidDataException("The plan usage limit was ignored.");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("Work and Codex allowance")) { }
+        Require(planHandler.Calls == 3 && store.Data.Charges.Count == 2, "A rejected plan request changed the API ledger.");
     }
 
-    private sealed class ToolEndpoint : HttpMessageHandler
+    private sealed class ToolEndpoint(bool plan = false) : HttpMessageHandler
     {
         public int Calls { get; private set; }
+        public bool Refuse { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
         {
+            Require(request.Headers.Authorization?.Parameter == (plan ? "test-plan-token" : "test-key"),
+                "The tutor used the wrong credential.");
+            if (plan && request.Method == HttpMethod.Get)
+            {
+                Require(request.RequestUri?.AbsoluteUri == "https://api.openai.com/v1/models", "Unexpected model catalog endpoint.");
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"models":[{"slug":"hidden","display_name":"Hidden","visibility":"hidden"},
+                                   {"slug":"test-plan-model","display_name":"Test model","visibility":"list"}]}
+                        """)
+                };
+            }
+            Require(request.RequestUri?.AbsoluteUri == "https://api.openai.com/v1/responses", "Unexpected tutor endpoint.");
+            if (Refuse)
+            {
+                Calls++;
+                return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            }
             using var data = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancel));
             var payload = data.RootElement;
+            Require(payload.GetProperty("instructions").GetString()!.Contains("Reply in German"), "Tutor language must be German.");
             Require(!payload.GetProperty("store").GetBoolean(), "Tool requests must be stateless.");
-            Require(payload.GetProperty("tools")[0].GetProperty("name").GetString() == "search_study_sources",
-                "The MCP tool was not advertised.");
+            var tool = payload.GetProperty("tools")[0];
+            Require(payload.GetProperty("stream").GetBoolean(), "Tool requests must be streamed.");
+            if (plan)
+            {
+                Require(!payload.TryGetProperty("max_output_tokens", out _) &&
+                    payload.GetProperty("model").GetString() == "test-plan-model", "The ChatGPT plan request fields were incorrect.");
+                Require(tool.GetProperty("type").GetString() == "namespace", "The plan route requires a namespace.");
+                tool = tool.GetProperty("tools")[0];
+            }
+            Require(tool.GetProperty("name").GetString() == "search_study_sources", "The MCP tool was not advertised.");
             object[] output;
             if (++Calls == 1)
             {
@@ -140,9 +196,10 @@ internal static class SmokeTest
                 Require(payload.GetProperty("tool_choice").GetString() == "none", "A second tool call was allowed.");
                 var result = payload.GetProperty("input")[2];
                 Require(result.GetProperty("call_id").GetString() == "call_test" &&
-                    result.GetProperty("output").GetString()!.Contains("smaller networks"),
+                    result.GetProperty("output").GetString()!.Contains("smaller networks") &&
+                    !result.GetProperty("output").GetString()!.Contains("Private fixture"),
                     "The local search output was not returned to the model.");
-                var reply = JsonSerializer.Serialize(new { text = "It divides a network.", sources = new[] { 1, 99 }, score = -1, feedback = "" });
+                var reply = JsonSerializer.Serialize(new { text = "It divides a network.", sources = new[] { 1, 99 } });
                 output = [new { type = "message", content = new[] { new { type = "output_text", text = reply } } }];
             }
             var evt = JsonSerializer.Serialize(new { type = "response.completed",
@@ -173,7 +230,7 @@ internal static class SmokeTest
             Require(sent.RootElement.GetProperty("stream").GetBoolean(), "Streaming must be enabled.");
             Require(sent.RootElement.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean(),
                 "Structured output must be strict.");
-            const string modelOutput = "{\"text\":\"Explained well.\\nKeep going.\",\"sources\":[1,9,1],\"score\":2,\"feedback\":\"The main idea is correct.\"}";
+            const string modelOutput = "{\"text\":\"Explained well.\\nKeep going.\",\"sources\":[1,9,1]}";
             var result = JsonSerializer.Serialize(new
             {
                 type = "response.completed",
@@ -203,16 +260,94 @@ public partial class MainWindow
         ToggleLibrary(this, new RoutedEventArgs());
         if (LibraryWidth.Width.Value != 0) throw new InvalidOperationException("The sidebar did not close.");
         ToggleLibrary(this, new RoutedEventArgs());
-        foreach (var title in new[] { "Materials", "Review", "Progress", "Learning objectives", "Study chat" })
+        if (Navigation.Children.Count != 2)
+            throw new InvalidOperationException("The old learning workflow is still visible.");
+        foreach (var title in new[] { "Materials", "Lernchat" })
         {
             var button = Navigation.Children.OfType<System.Windows.Controls.Button>().Single(b =>
                 System.Windows.Automation.AutomationProperties.GetName(b).EndsWith("  " + title, StringComparison.Ordinal));
             button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             if (page != title || PageHost.Content is null) throw new InvalidOperationException("Navigation: " + title);
         }
+        var toolButton = HeaderActions.Children.OfType<System.Windows.Controls.Button>()
+            .Single(button => (string)button.Content == "MCP: Aus");
+        toolButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        RequireMcpPage();
+        Navigate("Lernchat");
         PutInComposer("Practice question");
         if (draft != "Practice question") throw new InvalidOperationException("Chat input failed.");
         PutInComposer("");
+    }
+
+    internal async Task VerifySettingsPopups()
+    {
+        Navigate("Settings");
+        var content = (StackPanel)((ScrollViewer)PageHost.Content).Content;
+        var selector = Find<ComboBox>(content).Single(choice =>
+            System.Windows.Automation.AutomationProperties.GetName(choice) == "Tutor connection mode");
+        await CheckPopup(selector);
+
+        var model = Find<ComboBox>(content).Single(choice =>
+            System.Windows.Automation.AutomationProperties.GetName(choice) == "ChatGPT model");
+        var panel = content.Children.OfType<StackPanel>().Single(container => Find<ComboBox>(container).Contains(model));
+        panel.Visibility = Visibility.Visible;
+        model.IsEnabled = true;
+        model.ItemsSource = new[] { new ChatGptModel("mock", "Example model") };
+        await CheckPopup(model);
+        Navigate("Settings");
+
+        static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            {
+                if (child is T match) yield return match;
+                foreach (var descendant in Find<T>(child)) yield return descendant;
+            }
+        }
+
+        static async Task CheckPopup(ComboBox control)
+        {
+            control.ApplyTemplate();
+            control.IsDropDownOpen = true;
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            try
+            {
+                if (control.Template.FindName("PART_Popup", control) is not Popup { IsOpen: true, Child: Border frame } ||
+                    frame.Background is not SolidColorBrush background || background.Color.R > 64 ||
+                    control.ItemContainerGenerator.ContainerFromIndex(0) is not ComboBoxItem item ||
+                    item.Foreground is not SolidColorBrush foreground || foreground.Color.R < 224)
+                    throw new InvalidDataException("A Settings choice popup did not display dark styling and readable items.");
+            }
+            finally { control.IsDropDownOpen = false; }
+        }
+    }
+
+    private void RequireMcpPage()
+    {
+        if (page != "MCP tools" ||
+            PageHost.Content is not System.Windows.Controls.ScrollViewer scroll ||
+            scroll.Content is not System.Windows.Controls.StackPanel panel)
+            throw new InvalidOperationException("The MCP control did not open its settings.");
+        var toggle = panel.Children.OfType<System.Windows.Controls.CheckBox>().Single();
+        toggle.IsChecked = true;
+        toggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        if (!store.Data.Api.ShareSources)
+            throw new InvalidOperationException("The MCP setting was not saved.");
+        toggle.IsChecked = false;
+        toggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        if (store.Data.Api.ShareSources)
+            throw new InvalidOperationException("The MCP setting could not be disabled.");
+    }
+
+    internal void CaptureConversation(Conversation conversation, string root)
+    {
+        SelectChat(conversation);
+        CaptureForReview("Lernchat", Path.Combine(root, "conversation.png"));
+        CaptureForReview("Lernchat", Path.Combine(root, "conversation-narrow.png"), width: 820);
+        showMeta = true;
+        CaptureForReview("Lernchat", Path.Combine(root, "conversation-notes.png"), width: 1180);
+        showMeta = false;
+        CaptureForReview("Materials", Path.Combine(root, "materials.png"));
     }
 
     internal void CaptureForReview(string view, string output, SourceRef? reference = null, ImageSource? original = null, int width = 1000)

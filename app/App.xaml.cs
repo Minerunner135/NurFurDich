@@ -2,7 +2,7 @@ using System.IO;
 using System.Threading;
 using System.Windows;
 
-namespace JustForYou;
+namespace NurFurDich;
 
 public partial class App : Application
 {
@@ -11,6 +11,22 @@ public partial class App : Application
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-GB");
         System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en-GB");
         base.OnStartup(e);
+        if (e.Args is ["--mcp-study-sources", var statePath, var workspace])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try
+            {
+                await StudyMcpServer.Run(statePath, Guid.Parse(workspace));
+                Shutdown();
+            }
+            catch (Exception error)
+            {
+                using var stderr = new StreamWriter(Console.OpenStandardError(), StudyMcpServer.Utf8);
+                stderr.WriteLine(error.Message);
+                Shutdown(1);
+            }
+            return;
+        }
         if (e.Args is ["--self-test", var sample, var report])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -34,6 +50,7 @@ public partial class App : Application
                 var testRoot = Path.GetDirectoryName(Path.GetFullPath(reportPath))!;
                 StoragePaths.VerifyMigration(testRoot);
                 await SmokeTest.VerifyStudyTools(testRoot);
+                await ChatGptSignIn.VerifyProtectedStorage(testRoot);
                 var store = new StudyStore(Path.Combine(testRoot, "ui"));
                 store.Data.Workspaces.Add(new Workspace { Name = "Networking" });
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -41,10 +58,20 @@ public partial class App : Application
                 window.Show();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 window.VerifyLibraryControls();
-                window.CaptureForReview("Study chat", Path.Combine(testRoot, "study-chat.png"));
+                await window.VerifySettingsPopups();
+                window.CaptureForReview("Lernchat", Path.Combine(testRoot, "study-chat.png"));
+                var sampleWorkspace = store.Data.Workspaces.Single();
+                var material = new Material { Name = "Routing-Grundlagen.pdf", Pages = ["Ein Router verbindet verschiedene IP-Netze."] };
+                sampleWorkspace.Materials.Add(material);
+                var conversation = new Conversation { Title = "Router und Switch unterscheiden" };
+                conversation.Messages.Add(new ChatMessage("Du", "Wann brauche ich einen Router und wann reicht ein Switch?", []));
+                conversation.Messages.Add(new ChatMessage("Tutor", "Ein **Switch** verbindet Geräte im selben lokalen Netz. Ein **Router** verbindet verschiedene IP-Netze.\n\n**Ein Beispiel**\nDein Laptop und dein Drucker sind im selben Subnetz. Für den Druckauftrag reicht der Switch. Rufst du eine Webseite im Internet auf, geht der Verkehr über deinen Router.\n\nWas würde sich ändern, wenn der Drucker in einem anderen Subnetz wäre?", [new SourceRef(material.Id, 1)]));
+                sampleWorkspace.Chats.Add(conversation);
+                window.CaptureConversation(conversation, testRoot);
+                window.CaptureForReview("MCP tools", Path.Combine(testRoot, "mcp-tools.png"));
                 window.CaptureForReview("Settings", Path.Combine(testRoot, "settings.png"));
                 window.Close();
-                File.WriteAllText(reportPath, "PASS: English interface navigation, English objective extraction, first-run storage, migration, repeated startup, and MCP source lookup with simulated streaming.");
+                File.WriteAllText(reportPath, "PASS: readable Settings popups, English interface navigation, PDF imports without generated objectives, first-run storage, migration, repeated startup, and cross-process MCP stdio handshake and source lookup with simulated API-key and ChatGPT-plan streaming, quota handling, separate billing and encrypted ChatGPT session storage.");
                 Shutdown();
             }
             catch (Exception error)

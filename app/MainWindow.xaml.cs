@@ -10,16 +10,16 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-namespace JustForYou;
+namespace NurFurDich;
 
 public partial class MainWindow : Window
 {
     private readonly StudyStore store;
     private readonly OpenAi api;
+    private readonly ChatGptSignIn chatGpt = new();
     private Workspace? workspace;
     private Conversation? chat;
-    private StudyGoal? goal;
-    private string page = "Study chat";
+    private string page = "Lernchat";
     private string draft = "";
     private CancellationTokenSource? pending;
     private bool importing;
@@ -34,7 +34,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         this.store = store;
-        api = new OpenAi(store);
+        api = new OpenAi(store, getPlanToken: chatGpt.Token);
         workspace = store.Data.Workspaces.FirstOrDefault(w => w.Id == store.Data.ActiveWorkspace)
             ?? store.Data.Workspaces.FirstOrDefault();
         chat = workspace?.Chats.LastOrDefault();
@@ -111,12 +111,11 @@ public partial class MainWindow : Window
         if (Busy) return;
         workspace = item;
         store.Data.ActiveWorkspace = item.Id;
-        goal = null;
         chat = item.Chats.LastOrDefault();
         draft = "";
         showMeta = false;
         shownSource = null;
-        if (Save()) Navigate("Study chat");
+        if (Save()) Navigate("Lernchat");
     }
 
     private void SelectChat(Conversation? item)
@@ -124,7 +123,7 @@ public partial class MainWindow : Window
         if (Busy) return;
         chat = item;
         draft = "";
-        Navigate("Study chat");
+        Navigate("Lernchat");
     }
 
     private void NewWorkspaceClicked(object sender, RoutedEventArgs args) => CreateWorkspace();
@@ -166,23 +165,31 @@ public partial class MainWindow : Window
         }
         foreach (var (title, icon) in new[]
         {
-            ("Study chat", "◫"), ("Materials", "▤"), ("Learning objectives", "◎"), ("Review", "↻"), ("Progress", "◷")
+            ("Lernchat", "◫"), ("Materials", "▤")
         })
             AddNav(Navigation, icon + "  " + title, () => Navigate(title), page == title);
         ChatLabel.Visibility = workspace is null ? Visibility.Collapsed : Visibility.Visible;
         if (workspace is not null)
         {
-            AddNav(ChatList, "+  New chat", () => SelectChat(null), false);
+            AddNav(ChatList, "+  Neuer Chat", () => SelectChat(null), false);
             foreach (var item in workspace.Chats.AsEnumerable().Reverse())
-                AddNav(ChatList, item.Title, () => SelectChat(item), chat == item && page == "Study chat");
+                AddNav(ChatList, item.Title, () => SelectChat(item), chat == item && page == "Lernchat");
         }
-        Breadcrumb.Text = page == "Study chat" ? chat?.Title ?? "New conversation" : page;
+        Breadcrumb.Text = page == "Lernchat" ? chat?.Title ?? "Neues Gespräch" : page;
         ContextLine.Text = page == "Settings" ? "Local app" : workspace is null ? "Personal study library" :
-            workspace.Name + (page == "Study chat" ? "   ·   " + store.Data.Api.Model : "");
+            workspace.Name;
+        SettingsNav.Background = page == "Settings" ? Colour("Selected") : Brushes.Transparent;
         FilterHistory();
-        if (workspace is not null && page != "Settings")
+        if (page == "Lernchat")
         {
-            HeaderActions.Children.Add(Button("Study notes", () =>
+            var mcp = Button("MCP: " + McpStatus, () => Navigate("MCP tools"), "NavButton");
+            mcp.ToolTip = "MCP-Quellensuche verwalten";
+            mcp.Margin = new Thickness(0, 0, 8, 0);
+            HeaderActions.Children.Add(mcp);
+        }
+        if (workspace is not null && page is not ("Settings" or "MCP tools"))
+        {
+            HeaderActions.Children.Add(Button(page == "Lernchat" ? "Notizen" : "Study notes", () =>
             {
                 showMeta = !showMeta;
                 shownSource = null;
@@ -193,21 +200,22 @@ public partial class MainWindow : Window
         PageHost.Content = page switch
         {
             "Settings" => Settings(),
+            "MCP tools" => McpSettings(),
             _ when workspace is null => Welcome(),
             "Materials" => Materials(workspace),
-            "Learning objectives" => Goals(workspace),
-            "Review" => Review(workspace),
-            "Progress" => Progress(workspace),
             _ => Chat(workspace)
         };
         RenderInspector();
     }
 
+    private string McpStatus => !store.Data.Api.ShareSources ? "Aus" :
+        workspace?.Materials.Count > 0 ? "An" : "PDFs fehlen";
+
     private void ToggleLibrary(object sender, RoutedEventArgs args)
     {
         var visible = Library.Visibility != Visibility.Visible;
         Library.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        LibraryWidth.Width = new GridLength(visible ? 250 : 0);
+        LibraryWidth.Width = new GridLength(visible ? 224 : 0);
     }
 
     private void FilterChanged(object sender, TextChangedEventArgs args) => FilterHistory();
@@ -228,8 +236,7 @@ public partial class MainWindow : Window
         var split = label.IndexOf("  ", StringComparison.Ordinal);
         var glyph = split < 1 ? "" : label[..split] switch
         {
-            "◫" => "\uE8F2", "▤" => "\uE8A5", "◎" => "\uE7C1", "↻" => "\uE72C",
-            "◷" => "\uE9D9", "□" => "\uE8B7", "+" => "\uE710", _ => ""
+            "◫" => "\uE8F2", "▤" => "\uE8A5", "□" => "\uE8B7", "+" => "\uE710", _ => ""
         };
         var row = new DockPanel();
         if (glyph.Length > 0)
@@ -241,7 +248,14 @@ public partial class MainWindow : Window
             FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
         button.Content = row;
         AutomationProperties.SetName(button, label);
-        if (active) button.Background = Colour("Selected");
+        if (active)
+        {
+            button.FontWeight = FontWeights.SemiBold;
+            if (container == ChatList || container == Navigation && (chat is null || page != "Lernchat"))
+                button.Background = Colour("Selected");
+            else if (container == WorkspaceList)
+                button.BorderBrush = Colour("Border");
+        }
         container.Children.Add(button);
     }
 
@@ -290,41 +304,26 @@ public partial class MainWindow : Window
             page = "Materials";
             Render();
             Say(incoming.Length == 0 ? "The selected PDFs are already in this workspace." :
-                $"{incoming.Length} PDF(s) imported. {item.Goals.Count} Learning objectives in this workspace.");
+                $"{incoming.Length} PDF(s) imported.");
         }
         catch (Exception error) { Say("Could not import the PDF. " + error.Message, true); }
         finally { importing = false; }
     }
 
-    private async void Send(bool assess = false, bool meta = false, string? entered = null)
+    private async void Send(bool meta = false, string? entered = null)
     {
         if (Busy || workspace is not { } item) return;
         var value = (entered ?? draft).Trim();
         if (value.Length == 0) return;
-        if (assess && goal is null)
-        {
-            Say("Select a learning objective before requesting an assessment.", true);
-            return;
-        }
         var apiSettings = store.Data.Api;
         var activeChat = chat;
-        var selectedGoal = goal;
-        if (assess && !apiSettings.ShareSources)
-        {
-            Say("Enable PDF excerpt sharing in Settings to request an assessment.", true);
-            return;
-        }
-        var sources = apiSettings.ShareSources ? Documents.FindSources(item, value, selectedGoal) : [];
+        List<(SourceRef Source, string Name, string Excerpt)> sources = [];
         var instruction = new StringBuilder(meta
             ? "The learner is working on study notes. Suggest edits only and do not claim to have saved changes.\n"
-            : assess ? "Assess the answer against the selected learning objective.\n" : "Continue the study conversation.\n");
-        if (selectedGoal is not null && apiSettings.ShareSources)
-            instruction.AppendLine("Selected learning objective: " + selectedGoal.Text);
+            : "Continue the study conversation.\n");
         if (apiSettings.ShareHistory)
             foreach (var message in (meta ? item.Meta : activeChat?.Messages ?? []).TakeLast(8))
                 instruction.AppendLine($"Previous message [{message.Role}]: {Limit(message.Text, 850)}");
-        for (int n = 0; n < sources.Count; n++)
-            instruction.AppendLine($"<excerpt number=\"{n + 1}\" page=\"{sources[n].Source.Page}\">\n{sources[n].Excerpt}\n</excerpt>");
         instruction.AppendLine("Current learner request:\n" + value);
 
         using var cancellation = new CancellationTokenSource();
@@ -334,27 +333,32 @@ public partial class MainWindow : Window
         var sendingEditor = composer;
         if (sendingEditor is not null) sendingEditor.IsReadOnly = true;
         var timeline = meta ? metaTimeline : chatTimeline;
-        var live = Text("OpenAI is responding…", meta ? 13 : 15, "Secondary");
+        var live = Text("OpenAI antwortet …", meta ? 13 : 15, "Secondary");
         live.Margin = Space(8, 15);
         var waiting = Stack();
-        AppendMessage(waiting, item, new ChatMessage("You", value, []), meta);
+        AppendMessage(waiting, item, new ChatMessage("Du", value, []), meta);
         waiting.Children.Add(live);
         timeline?.Children.Add(waiting);
         if (!meta) chatScroll?.ScrollToEnd();
-        Say("Sending the request to OpenAI…");
+        Say("Anfrage wird an OpenAI gesendet …");
         try
         {
-            var tools = !meta && apiSettings.ShareSources && item.Materials.Count > 0 ? new StudyTools(item, selectedGoal, sources) : null;
-            var response = await api.Send(instruction.ToString(), sources.Count, assess, cancellation.Token, text =>
+            await using var tools = apiSettings.ShareSources && item.Materials.Count > 0
+                ? StudyTools.Start(store, item, sources)
+                : null;
+            var response = await api.Send(instruction.ToString(), cancellation.Token, text =>
             {
                 var followTail = !meta && chatScroll is { } scroll && scroll.ScrollableHeight - scroll.VerticalOffset < 32;
                 live.Text = text;
                 if (followTail) chatScroll?.ScrollToEnd();
-            }, tools, () => sources.Count);
+            }, tools, () => sources.Count, () =>
+            {
+                live.Text = "MCP durchsucht die PDFs im Arbeitsbereich …";
+                Say("MCP-Quellensuche läuft.");
+            });
             var cited = response.Sources.Select(index => sources[index - 1].Source).ToList();
-            var userMessage = new ChatMessage("You", value, []);
-            var replyText = assess ? $"{response.Text}\n\nAssessment: {response.Score}/3. {response.Feedback}" : response.Text;
-            var tutorMessage = new ChatMessage("Tutor", replyText, cited);
+            var userMessage = new ChatMessage("Du", value, []);
+            var tutorMessage = new ChatMessage("Tutor", response.Text, cited);
             if (meta) item.Meta.AddRange([userMessage, tutorMessage]);
             else
             {
@@ -362,18 +366,17 @@ public partial class MainWindow : Window
                 if (!item.Chats.Contains(activeChat)) item.Chats.Add(activeChat);
                 activeChat.Messages.AddRange([userMessage, tutorMessage]);
                 chat = activeChat;
-                if (assess && selectedGoal is not null)
-                    item.Evidence.Add(new Evidence(selectedGoal.Id, value, response.Score, response.Feedback, DateTimeOffset.Now));
                 draft = "";
             }
-            if (Save()) Say(assess ? "Assessment saved to your progress." : "");
+            if (Save())
+                Say(tools?.WasCalled == true ? "MCP-Quellensuche verwendet." : "");
             pending = null;
             Render();
         }
         catch (OperationCanceledException)
         {
-            Say(cancellation.IsCancellationRequested ? "Request stopped. Your draft is still available." :
-                "OpenAI took too long to respond. Your draft is still available.", !cancellation.IsCancellationRequested);
+            Say(cancellation.IsCancellationRequested ? "Anfrage gestoppt. Dein Entwurf bleibt erhalten." :
+                "OpenAI hat zu lange gebraucht. Dein Entwurf bleibt erhalten.", !cancellation.IsCancellationRequested);
         }
         catch (Exception error) { Say(error.Message, true); }
         finally
@@ -396,10 +399,9 @@ public partial class MainWindow : Window
             store.DeleteWorkspace(item);
             workspace = store.Data.Workspaces.FirstOrDefault();
             chat = workspace?.Chats.LastOrDefault();
-            goal = null;
             shownSource = null;
             showMeta = false;
-            Navigate("Study chat");
+            Navigate("Lernchat");
         }
         catch (Exception error) { Say(error.Message, true); }
     }

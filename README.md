@@ -1,18 +1,8 @@
 # Nur Für Dich
 
-> Nur Für Dich helps IT apprentices turn their course PDFs into practice sessions and decide what to review next.
+**Nur Für Dich is an early-alpha Windows study app for IT apprentices who learn from course PDFs.** It puts the originals and an OpenAI tutor in one workspace so you can ask a question and open the cited page to check the answer.
 
-**Early alpha.** Nur Für Dich is a Windows app in active development. Its goal is to help IT apprentices turn their own course PDFs into practice sessions and see what to review next. The current release is available for testing and some features are still incomplete.
-
-## Why I built Nur Für Dich
-
-I’m an IT apprentice in Switzerland. I built Nur Für Dich because after reading a course PDF, I often knew which pages I’d covered but had no clear idea what I could explain from memory. When I import a PDF, the app automatically pulls out the learning objectives it finds and brings them together in a list I can work through. Each objective links back to the original page.
-
-Say I’m preparing for a networking exam. I pick a subnetting objective and explain it in my own words. I can check my answer against the source and rate it myself, or ask the optional OpenAI tutor for feedback based on the objective and relevant PDF excerpts.
-
-The progress bar for each objective estimates how well I understand it. It appears after three saved reviews and shows the average of my five most recent scores, or however many I have so far, on a scale from 0 to 100%. A stronger answer can raise the estimate, and a weaker answer can bring it back down. The review list puts unpractised objectives first and gives lower-rated objectives shorter intervals, so I can see what to work on next.
-
-I think Nur Für Dich could be useful beyond IT. Learners in other fields could bring the PDFs they already study from and use the same approach to find gaps in their understanding. I want to keep building it in the open and hear where people get stuck during real study sessions. That feedback can help me build something they come back to throughout their training.
+I’m building it around the way I study for my apprenticeship. For a networking exam, I can import my course material, ask the tutor to quiz me on subnetting, and check the examples it cites against the source. The tutor can give feedback in the conversation. Dedicated AI workflows for organising learning objectives, reviews, and progress are planned.
 
 ## Installation and setup
 
@@ -29,16 +19,19 @@ The published alpha predates some features described below. The current source b
 ### First study session
 
 1. Select **Create workspace** and import one of your PDFs under **Materials**.
-2. Open **Learning objectives** to browse detected objectives and jump to their original pages.
-3. Open **Review** to practise from memory, compare your answer with excerpts, and save a self-rated review.
+2. Connect the tutor in **Settings** and enable source sharing if you want it to use excerpts from your PDFs.
+3. Open **Lernchat** to ask a question or practise with the tutor. Select a citation to open the PDF page.
 
 Text search requires selectable text. You can view scanned pages in the app. I plan to add OCR and improve how the app organises material across multiple PDFs.
 
 ### Optional OpenAI tutor
 
-In **Settings**, enter your OpenAI API key, the model ID, the input and output prices in USD per million tokens, and a monthly budget in USD. Use the current prices for your selected model. The app checks an estimated request cost against the remaining budget before sending. [OpenAI API pricing](https://openai.com/api/pricing/)
+Choose the tutor connection under **Settings → Tutor connection mode**.
 
-Open **Lernchat → MCP: Aus**, then select **Enable MCP source search** to let the tutor use its built-in, read-only MCP tool. It can look up PDF excerpts in the active workspace and cite those pages. The app starts a separate local MCP server and connects over stdio. Use **Test MCP connection** in **MCP tools** to check the handshake without an OpenAI request. When the tutor uses the tool, selected excerpts go to OpenAI. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/NurFurDich-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
+- **ChatGPT plan (Work & Codex)**. Select **Continue with ChatGPT** to sign in in your browser and grant plan usage. Select a model and save. Eligible requests use your shared ChatGPT Work and Codex allowance or credits authorised in your ChatGPT account. Manage usage under **Settings → Usage** in ChatGPT. The app encrypts the session for your Windows user and stores it outside workspace data and ZIP exports. [OpenAI plan usage guide](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)
+- **OpenAI API key**. Enter an API key, model ID, token prices, and monthly budget. The app estimates the request cost against the remaining budget before sending. [OpenAI API pricing](https://openai.com/api/pricing/)
+
+Open **Lernchat → MCP: Aus**, then select **Enable MCP source search** to let the tutor use its built-in, read-only MCP tool. It can look up PDF excerpts in the active workspace and cite those pages. The app starts a separate local MCP server and connects over stdio. Use **Test MCP connection** in **MCP tools** to check the handshake without an OpenAI request. The tutor decides when to call the tool. The returned excerpts go to OpenAI so the tutor can answer from and cite them. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/NurFurDich-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings and chats are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
 
 ### Build from source
 
