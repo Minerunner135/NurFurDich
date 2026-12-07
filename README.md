@@ -2,13 +2,13 @@
 
 ## Why I built Nur Für Dich
 
-I’m an IT apprentice in Switzerland. When I study from course PDFs, I want to know which topics I can explain from memory and which ones still need work. I built Nur Für Dich to turn that question into a repeatable study routine.
+I’m an IT apprentice in Switzerland. I built Nur Für Dich because after reading a course PDF, I often knew which pages I’d covered but had no clear idea what I could explain from memory. When I import a PDF, the app automatically pulls out the learning objectives it finds and brings them together in a list I can work through. Each objective links back to the original page.
 
-Say I’m preparing for a networking exam. I pick a subnetting objective from my course material and explain it in my own words. The app can ask an OpenAI tutor to give feedback using that objective and relevant excerpts from the PDF. I can follow the link to the original page and check the explanation myself. I can also review and rate my answer without using the tutor.
+Say I’m preparing for a networking exam. I pick a subnetting objective and explain it in my own words. I can check my answer against the source and rate it myself, or ask the optional OpenAI tutor for feedback based on the objective and relevant PDF excerpts.
 
-The app saves my review locally and brings lower-rated objectives back sooner. That means I can sit down the next day, even when nobody is around to quiz me, and see what to practise next.
+The progress bar for each objective estimates how well I understand it. It appears after three saved reviews and shows the average of my five most recent scores, or however many I have so far, on a scale from 0 to 100%. A stronger answer can raise the estimate, and a weaker answer can bring it back down. The review list puts unpractised objectives first and gives lower-rated objectives shorter intervals, so I can see what to work on next.
 
-I built it around my own apprenticeship, but other learners can use the same workflow with their own course PDFs. The tutor works from the material each learner brings, and the practice schedule follows how that learner actually did.
+I built it around my own apprenticeship, and other learners can use the same process with their own PDFs. Their progress is saved locally and their review order follows their own results.
 
 ## Installation and setup
 
