@@ -98,6 +98,62 @@ internal static class SmokeTest
         File.WriteAllText(report, $"PASS — {goals.Length} extracted learning goals; PDF page 13; source ranking; mocked API, citations, budget; local persistence; ZIP export, restore and delete; WPF render.");
     }
 
+    internal static async Task VerifyStudyTools(string root)
+    {
+        var store = new StudyStore(Path.Combine(root, "mcp"));
+        store.Data.Api.Budget = 1;
+        store.Data.Api.InputPrice = 1;
+        store.Data.Api.OutputPrice = 1;
+        var material = new Material { Name = "Practice", Pages = ["Subnetting divides a network into smaller networks."] };
+        var workspace = new Workspace { Materials = [material] };
+        List<(SourceRef Source, string Name, string Excerpt)> sources = [];
+        var tools = new StudyTools(workspace, null, sources);
+        using var handler = new ToolEndpoint();
+        using var client = new HttpClient(handler);
+        var api = new OpenAi(store, client, () => "test-key");
+        var answer = await api.Send("What is subnetting?", 0, false, CancellationToken.None,
+            studyTools: tools, citationCount: () => sources.Count);
+        Require(answer.Sources.SequenceEqual([1]) && sources.Single().Source == new SourceRef(material.Id, 1),
+            "MCP lookup did not yield a valid citation.");
+        Require(handler.Calls == 2 && store.Data.Charges.Count == 2, "Each request must be budgeted.");
+    }
+
+    private sealed class ToolEndpoint : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            using var data = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancel));
+            var payload = data.RootElement;
+            Require(!payload.GetProperty("store").GetBoolean(), "Tool requests must be stateless.");
+            Require(payload.GetProperty("tools")[0].GetProperty("name").GetString() == "search_study_sources",
+                "The MCP tool was not advertised.");
+            object[] output;
+            if (++Calls == 1)
+            {
+                output = [new { type = "function_call", name = "search_study_sources",
+                    call_id = "call_test", arguments = "{\"query\":\"subnetting\"}" }];
+            }
+            else
+            {
+                Require(payload.GetProperty("tool_choice").GetString() == "none", "A second tool call was allowed.");
+                var result = payload.GetProperty("input")[2];
+                Require(result.GetProperty("call_id").GetString() == "call_test" &&
+                    result.GetProperty("output").GetString()!.Contains("smaller networks"),
+                    "The local search output was not returned to the model.");
+                var reply = JsonSerializer.Serialize(new { text = "It divides a network.", sources = new[] { 1, 99 }, score = -1, feedback = "" });
+                output = [new { type = "message", content = new[] { new { type = "output_text", text = reply } } }];
+            }
+            var evt = JsonSerializer.Serialize(new { type = "response.completed",
+                response = new { status = "completed", usage = new { input_tokens = 500, output_tokens = 100 }, output } });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: " + evt + "\n\n", Encoding.UTF8, "text/event-stream")
+            };
+        }
+    }
+
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidDataException(message);

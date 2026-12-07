@@ -518,7 +518,7 @@ public partial class MainWindow
         var shareSources = new CheckBox
         {
             IsChecked = settings.ShareSources,
-            Content = "Send relevant PDF excerpts and the selected objective to OpenAI"
+            Content = "Allow the tutor to search this workspace and send PDF excerpts to OpenAI"
         };
         var shareHistory = new CheckBox { IsChecked = settings.ShareHistory, Content = "Include recent messages for context" };
         var privacy = Text("Data sharing", 14, strong: true);

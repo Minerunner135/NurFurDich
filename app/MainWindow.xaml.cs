@@ -344,12 +344,13 @@ public partial class MainWindow : Window
         Say("Sending the request to OpenAI…");
         try
         {
+            var tools = !meta && apiSettings.ShareSources && item.Materials.Count > 0 ? new StudyTools(item, selectedGoal, sources) : null;
             var response = await api.Send(instruction.ToString(), sources.Count, assess, cancellation.Token, text =>
             {
                 var followTail = !meta && chatScroll is { } scroll && scroll.ScrollableHeight - scroll.VerticalOffset < 32;
                 live.Text = text;
                 if (followTail) chatScroll?.ScrollToEnd();
-            });
+            }, tools, () => sources.Count);
             var cited = response.Sources.Select(index => sources[index - 1].Source).ToList();
             var userMessage = new ChatMessage("You", value, []);
             var replyText = assess ? $"{response.Text}\n\nAssessment: {response.Score}/3. {response.Feedback}" : response.Text;

@@ -33,6 +33,7 @@ public partial class App : Application
             {
                 var testRoot = Path.GetDirectoryName(Path.GetFullPath(reportPath))!;
                 StoragePaths.VerifyMigration(testRoot);
+                await SmokeTest.VerifyStudyTools(testRoot);
                 var store = new StudyStore(Path.Combine(testRoot, "ui"));
                 store.Data.Workspaces.Add(new Workspace { Name = "Networking" });
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -43,7 +44,7 @@ public partial class App : Application
                 window.CaptureForReview("Study chat", Path.Combine(testRoot, "study-chat.png"));
                 window.CaptureForReview("Settings", Path.Combine(testRoot, "settings.png"));
                 window.Close();
-                File.WriteAllText(reportPath, "PASS: English interface navigation, English objective extraction, first-run storage, migration, and repeated startup.");
+                File.WriteAllText(reportPath, "PASS: English interface navigation, English objective extraction, first-run storage, migration, repeated startup, and MCP source lookup with simulated streaming.");
                 Shutdown();
             }
             catch (Exception error)

@@ -14,7 +14,13 @@ I built it around my own apprenticeship, and other learners can use the same pro
 
 ### Windows requirements
 
-Use Windows 11 or Windows 10 version 2004 or later on an x64 PC. Download [JustForYou.exe](release/JustForYou.exe), save it to a local folder, and double-click it. The executable is self-contained and unsigned. It includes the .NET runtime and launches directly.
+Use Windows 11 or Windows 10 version 2004 or later on an x64 PC.
+
+1. Open the [v0.1.0 alpha release](https://github.com/Minerunner135/NurFurDich/releases/tag/v0.1.0) and download `NurFurDich-v0.1.0-win-x64.zip` from **Assets**.
+2. Extract the ZIP into a local folder.
+3. Open `NurFurDich.exe` inside the extracted folder. The executable is unsigned and includes the .NET runtime.
+
+The rest of this README describes the current source build, which produces `JustForYou.exe`. The published alpha predates some features described below.
 
 ### First study session
 
@@ -28,7 +34,7 @@ Text search requires selectable text. You can view scanned pages in the app. I p
 
 In **Settings**, enter your OpenAI API key, the model ID, the input and output prices in USD per million tokens, and a monthly budget in USD. Use the current prices for your selected model. The app checks an estimated request cost against the remaining budget before sending. [OpenAI API pricing](https://openai.com/api/pricing/)
 
-Choose separately whether the tutor may receive relevant PDF excerpts and previous chat messages. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/JustForYou-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
+Enable source sharing to let the tutor use its built-in, read-only MCP search tool. It can look up PDF excerpts in the active workspace and cite those pages. The tool runs inside the app, and selected excerpts go to OpenAI. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/JustForYou-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
 
 ### Build from source
 
@@ -40,4 +46,8 @@ dotnet publish app/JustForYou.csproj -c Release -r win-x64 --self-contained true
 
 Run `.\.build\publish\JustForYou.exe` from the repository root. The project uses C#, WPF, PdfPig for PDF text extraction, and the OpenAI Responses API for the tutor.
 
-The C# source is publicly viewable. See the [third-party notices](release/licenses/) for the bundled dependencies. Keep private materials in the Git-ignored `workplace/` folder. [Publication rules](AGENTS.md).
+## License
+
+The app's source code is available under the [MIT License](LICENSE). Bundled dependencies retain their own licenses. See the [third-party notices](release/licenses/).
+
+Keep private materials in the Git-ignored `workplace/` folder. [Publication rules](AGENTS.md).
