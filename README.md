@@ -1,5 +1,7 @@
 # Nur Für Dich
 
+> Nur Für Dich helps IT apprentices turn their course PDFs into practice sessions and decide what to review next.
+
 **Early alpha.** Nur Für Dich is a Windows app in active development. Its goal is to help IT apprentices turn their own course PDFs into practice sessions and see what to review next. The current release is available for testing and some features are still incomplete.
 
 ## Why I built Nur Für Dich
@@ -10,7 +12,7 @@ Say I’m preparing for a networking exam. I pick a subnetting objective and exp
 
 The progress bar for each objective estimates how well I understand it. It appears after three saved reviews and shows the average of my five most recent scores, or however many I have so far, on a scale from 0 to 100%. A stronger answer can raise the estimate, and a weaker answer can bring it back down. The review list puts unpractised objectives first and gives lower-rated objectives shorter intervals, so I can see what to work on next.
 
-I built it around my own apprenticeship, and other learners can use the same process with their own PDFs. Their progress is saved locally and their review order follows their own results.
+I think Nur Für Dich could be useful beyond IT. Learners in other fields could bring the PDFs they already study from and use the same approach to find gaps in their understanding. I want to keep building it in the open and hear where people get stuck during real study sessions. That feedback can help me build something they come back to throughout their training.
 
 ## Installation and setup
 
@@ -36,7 +38,7 @@ Text search requires selectable text. You can view scanned pages in the app. I p
 
 In **Settings**, enter your OpenAI API key, the model ID, the input and output prices in USD per million tokens, and a monthly budget in USD. Use the current prices for your selected model. The app checks an estimated request cost against the remaining budget before sending. [OpenAI API pricing](https://openai.com/api/pricing/)
 
-Open **Lernchat → MCP: Aus**, then select **Enable MCP source search** to let the tutor use its built-in, read-only MCP tool. It can look up PDF excerpts in the active workspace and cite those pages. The tool runs inside the app, and selected excerpts go to OpenAI. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/NurFurDich-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
+Open **Lernchat → MCP: Aus**, then select **Enable MCP source search** to let the tutor use its built-in, read-only MCP tool. It can look up PDF excerpts in the active workspace and cite those pages. The app starts a separate local MCP server and connects over stdio. Use **Test MCP connection** in **MCP tools** to check the handshake without an OpenAI request. When the tutor uses the tool, selected excerpts go to OpenAI. Chat history sharing is a separate setting. The key is stored in Windows Credential Manager. On first launch, the app creates `Documents/NurFurDich-Data` in your Windows Documents folder, regardless of where you run the app. Workspace settings, chats, and study progress are kept in `Workspaces.json`. Imported PDF copies are kept in `PDF/`. On first launch with the new storage location, data from the previous Documents or LocalAppData folder is copied if the new folder does not already exist. ZIP exports open a save dialog, with the data folder as the starting location.
 
 ### Build from source
 
