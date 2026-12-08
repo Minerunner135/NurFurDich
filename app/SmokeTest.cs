@@ -253,6 +253,9 @@ public partial class MainWindow
 {
     internal void VerifyLibraryControls()
     {
+        if (page != "Home" || LibraryWidth.Width.Value != 0)
+            throw new InvalidOperationException("The app did not start on the workspace overview.");
+        Navigate("Lernchat");
         HistoryFilter.Text = "A search that matches nothing";
         if (ChatList.Children.OfType<System.Windows.Controls.Button>().Any(b => b.IsVisible))
             throw new InvalidOperationException("Conversation filtering failed.");
@@ -265,35 +268,64 @@ public partial class MainWindow
         foreach (var title in new[] { "Materials", "Lernchat" })
         {
             var button = Navigation.Children.OfType<System.Windows.Controls.Button>().Single(b =>
-                System.Windows.Automation.AutomationProperties.GetName(b).EndsWith("  " + title, StringComparison.Ordinal));
+                System.Windows.Automation.AutomationProperties.GetName(b) == title);
             button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             if (page != title || PageHost.Content is null) throw new InvalidOperationException("Navigation: " + title);
         }
         var toolButton = HeaderActions.Children.OfType<System.Windows.Controls.Button>()
-            .Single(button => (string)button.Content == "MCP: Aus");
+            .Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "MCP-Quellensuche verwalten");
         toolButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
         RequireMcpPage();
         Navigate("Lernchat");
         PutInComposer("Practice question");
         if (draft != "Practice question") throw new InvalidOperationException("Chat input failed.");
         PutInComposer("");
+        VerifyChatEnter();
+    }
+
+    private static void VerifyChatEnter()
+    {
+        var editor = new TextBox { Text = "First/Second", AcceptsReturn = true, MaxLength = 30 };
+        editor.Select(5, 1);
+        var sends = 0;
+        void Send() => sends++;
+
+        if (!HandleChatEnter(editor, System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control, Send) ||
+            editor.Text != $"First{Environment.NewLine}Second" || editor.CaretIndex != 5 + Environment.NewLine.Length || sends != 0)
+            throw new InvalidOperationException("Ctrl+Enter did not insert a line break at the selection.");
+        if (!HandleChatEnter(editor, System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None, Send) || sends != 1)
+            throw new InvalidOperationException("Enter did not send the draft.");
+        editor.Clear();
+        if (!HandleChatEnter(editor, System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None, Send) || sends != 1)
+            throw new InvalidOperationException("Enter sent an empty draft.");
     }
 
     internal async Task VerifySettingsPopups()
     {
         Navigate("Settings");
-        var content = (StackPanel)((ScrollViewer)PageHost.Content).Content;
-        var selector = Find<ComboBox>(content).Single(choice =>
+        var content = (DockPanel)PageHost.Content;
+        var tabs = content.Children.OfType<TabControl>().Single();
+        var tutor = (ScrollViewer)((TabItem)tabs.Items[0]).Content;
+        var selector = Find<ComboBox>(tutor).Single(choice =>
             System.Windows.Automation.AutomationProperties.GetName(choice) == "Tutor connection mode");
         await CheckPopup(selector);
 
-        var model = Find<ComboBox>(content).Single(choice =>
+        var model = Find<ComboBox>(tutor).Single(choice =>
             System.Windows.Automation.AutomationProperties.GetName(choice) == "ChatGPT model");
-        var panel = content.Children.OfType<StackPanel>().Single(container => Find<ComboBox>(container).Contains(model));
+        var panel = Find<StackPanel>(tutor).Single(container =>
+            container.Children.OfType<WrapPanel>().Any() && Find<ComboBox>(container).Contains(model));
         panel.Visibility = Visibility.Visible;
         model.IsEnabled = true;
         model.ItemsSource = new[] { new ChatGptModel("mock", "Example model") };
         await CheckPopup(model);
+        tabs.SelectedIndex = 1;
+        if (tabs.SelectedContent is not ScrollViewer privacy || Find<CheckBox>(privacy).Count() != 2)
+            throw new InvalidDataException("Privacy settings did not show both sharing controls.");
+        tabs.SelectedIndex = 2;
+        if (tabs.SelectedContent is not ScrollViewer backups ||
+            !Find<Button>(backups).Any(button => Equals(button.Content, "Export ZIP")))
+            throw new InvalidDataException("Workspace backup actions are missing.");
+        tabs.SelectedIndex = 0;
         Navigate("Settings");
 
         static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
@@ -328,7 +360,8 @@ public partial class MainWindow
             PageHost.Content is not System.Windows.Controls.ScrollViewer scroll ||
             scroll.Content is not System.Windows.Controls.StackPanel panel)
             throw new InvalidOperationException("The MCP control did not open its settings.");
-        var toggle = panel.Children.OfType<System.Windows.Controls.CheckBox>().Single();
+        var sharing = (StackPanel)panel.Children.OfType<Border>().First().Child;
+        var toggle = sharing.Children.OfType<CheckBox>().Single();
         toggle.IsChecked = true;
         toggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
         if (!store.Data.Api.ShareSources)
@@ -348,6 +381,65 @@ public partial class MainWindow
         CaptureForReview("Lernchat", Path.Combine(root, "conversation-notes.png"), width: 1180);
         showMeta = false;
         CaptureForReview("Materials", Path.Combine(root, "materials.png"));
+        var materials = (StackPanel)((ScrollViewer)PageHost.Content).Content;
+        var toolbar = materials.Children.OfType<DockPanel>().Single();
+        var filter = toolbar.Children.OfType<Grid>().Single().Children.OfType<TextBox>().Single();
+        var files = materials.Children.OfType<StackPanel>().Single();
+        filter.Text = "unmatched";
+        if (files.Children.OfType<Button>().Any())
+            throw new InvalidDataException("The filename filter did not hide non-matching PDFs.");
+        filter.Clear();
+        if (!files.Children.OfType<Button>().Any())
+            throw new InvalidDataException("Clearing the filename filter did not restore the PDF list.");
+    }
+
+    internal void CaptureSettingsSections(string root)
+    {
+        settingsSection = 0;
+        CaptureForReview("Settings", Path.Combine(root, "settings.png"));
+        settingsSection = 1;
+        CaptureForReview("Settings", Path.Combine(root, "settings-privacy.png"));
+        settingsSection = 2;
+        CaptureForReview("Settings", Path.Combine(root, "settings-backups.png"));
+        settingsSection = 0;
+    }
+
+    internal void VerifyWorkspaceHome(string root)
+    {
+        store.Data.Workspaces.AddRange([
+            new Workspace { Name = "Windows Administration" },
+            new Workspace { Name = "Web Development" },
+            new Workspace { Name = "Databases and Data Modelling" },
+            new Workspace { Name = "Linux Fundamentals" },
+            new Workspace { Name = "Project Management" }
+        ]);
+        CaptureForReview("Home", Path.Combine(root, "workspace-home.png"), width: 1160);
+        var cards = GetCards();
+        var wideColumns = VerifyCards(cards);
+        CaptureForReview("Home", Path.Combine(root, "workspace-home-narrow.png"), width: 820);
+        cards = GetCards();
+        if (VerifyCards(cards) >= wideColumns)
+            throw new InvalidDataException("The workspace overview did not wrap on a narrow window.");
+        var target = store.Data.Workspaces.Last();
+        cards.Children.OfType<Button>().Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (page != "Lernchat" || workspace != target || store.Data.ActiveWorkspace != target.Id)
+            throw new InvalidDataException("The workspace card did not open its workspace.");
+        PutInComposer("A draft to keep");
+        HomeNav.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        GetCards().Children.OfType<Button>().Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (composer?.Text != "A draft to keep")
+            throw new InvalidDataException("Returning to the same workspace discarded its draft.");
+
+        WrapPanel GetCards() => ((StackPanel)((ScrollViewer)PageHost.Content).Content).Children.OfType<WrapPanel>().Single();
+
+        int VerifyCards(WrapPanel grid)
+        {
+            var buttons = grid.Children.OfType<Button>().ToArray();
+            if (buttons.Length != store.Data.Workspaces.Count ||
+                buttons.Any(button => button.ActualWidth < 150 || Math.Abs(button.ActualWidth - button.ActualHeight) > 1))
+                throw new InvalidDataException("The workspace overview did not render every workspace as a square card.");
+            return buttons.Count(button => button.TranslatePoint(new Point(0, 0), grid).Y == 0);
+        }
     }
 
     internal void CaptureForReview(string view, string output, SourceRef? reference = null, ImageSource? original = null, int width = 1000)

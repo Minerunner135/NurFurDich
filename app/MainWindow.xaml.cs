@@ -19,7 +19,10 @@ public partial class MainWindow : Window
     private readonly ChatGptSignIn chatGpt = new();
     private Workspace? workspace;
     private Conversation? chat;
-    private string page = "Lernchat";
+    private string page = "Home";
+    private string returnFromSettings = "Home";
+    private bool libraryOpen = true;
+    private int settingsSection;
     private string draft = "";
     private CancellationTokenSource? pending;
     private bool importing;
@@ -53,6 +56,7 @@ public partial class MainWindow : Window
 
     internal static void SetDarkCaption(Window window)
     {
+        if (SystemParameters.HighContrast) return;
         var value = 1;
         _ = DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref value, sizeof(int));
     }
@@ -73,6 +77,24 @@ public partial class MainWindow : Window
         if (style is not null) button.Style = StyleFor(style);
         button.Click += (_, _) => action();
         return button;
+    }
+
+    private Button IconAction(string glyph, string label, Action action, string style = "IconButton")
+    {
+        var button = Button(glyph, action, style);
+        button.FontFamily = new FontFamily("Segoe MDL2 Assets");
+        button.FontSize = 14;
+        button.ToolTip = label;
+        AutomationProperties.SetName(button, label);
+        return button;
+    }
+
+    private TextBlock Glyph(string glyph, string colour = "Muted", double size = 14)
+    {
+        var icon = Text(glyph, size, colour);
+        icon.FontFamily = new FontFamily("Segoe MDL2 Assets");
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        return icon;
     }
 
     private TextBox Field(string name, string value = "", int maxLength = 500)
@@ -98,9 +120,23 @@ public partial class MainWindow : Window
     private void Navigate(string view)
     {
         if (Busy) return;
+        if (view == "Settings" && page != "Settings") returnFromSettings = page;
         page = view;
+        if (page == "Home")
+        {
+            showMeta = false;
+            shownSource = null;
+        }
         Say("");
         Render();
+        var focus = page == "Home"
+            ? (FrameworkElement?)homeFocus
+            : page == "Lernchat" ? composer : null;
+        if (focus is not null)
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (focus.IsLoaded && focus.IsVisible) focus.Focus();
+            }, System.Windows.Threading.DispatcherPriority.Input);
         if (SystemParameters.ClientAreaAnimation)
             PageHost.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.8, 1,
                 TimeSpan.FromMilliseconds(100)) { FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop });
@@ -109,10 +145,13 @@ public partial class MainWindow : Window
     private void SelectWorkspace(Workspace item)
     {
         if (Busy) return;
+        if (page != "Home" || workspace != item)
+        {
+            chat = item.Chats.LastOrDefault();
+            draft = "";
+        }
         workspace = item;
         store.Data.ActiveWorkspace = item.Id;
-        chat = item.Chats.LastOrDefault();
-        draft = "";
         showMeta = false;
         shownSource = null;
         if (Save()) Navigate("Lernchat");
@@ -127,6 +166,13 @@ public partial class MainWindow : Window
     }
 
     private void NewWorkspaceClicked(object sender, RoutedEventArgs args) => CreateWorkspace();
+    private void HomeClicked(object sender, RoutedEventArgs args) => Navigate("Home");
+    private void NewChatClicked(object sender, RoutedEventArgs args)
+    {
+        if (Busy || workspace is null) return;
+        SelectChat(null);
+        composer?.Focus();
+    }
     private void SearchClicked(object sender, RoutedEventArgs args) => Search();
     private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate("Settings");
     private void CloseInspectorClicked(object sender, RoutedEventArgs args)
@@ -140,7 +186,12 @@ public partial class MainWindow : Window
     {
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         if (args.Key == Key.K) { args.Handled = true; Search(); }
-        if (args.Key == Key.N) { args.Handled = true; if (workspace is null) CreateWorkspace(); else SelectChat(null); }
+        if (args.Key == Key.N)
+        {
+            args.Handled = true;
+            if (workspace is null || page == "Home") CreateWorkspace();
+            else NewChatClicked(sender, args);
+        }
     }
 
     private void CreateWorkspace()
@@ -155,55 +206,73 @@ public partial class MainWindow : Window
 
     private void Render()
     {
+        if (workspace is null && page is ("Lernchat" or "Materials")) page = "Home";
+        ApplyLibraryLayout();
         WorkspaceList.Children.Clear();
         Navigation.Children.Clear();
         ChatList.Children.Clear();
         HeaderActions.Children.Clear();
         foreach (var item in store.Data.Workspaces)
-        {
-            AddNav(WorkspaceList, "□  " + item.Name, () => SelectWorkspace(item), item == workspace);
-        }
-        foreach (var (title, icon) in new[]
-        {
-            ("Lernchat", "◫"), ("Materials", "▤")
-        })
-            AddNav(Navigation, icon + "  " + title, () => Navigate(title), page == title);
+            AddNav(WorkspaceList, item.Name, () => SelectWorkspace(item), item == workspace, "\uE8B7");
+        AddNav(Navigation, "Lernchat", () => Navigate("Lernchat"), page == "Lernchat", "\uE8F2");
+        AddNav(Navigation, "Materials", () => Navigate("Materials"), page == "Materials", "\uE8A5");
+        Navigation.Visibility = workspace is null ? Visibility.Collapsed : Visibility.Visible;
+        ChatTools.Visibility = Navigation.Visibility;
         ChatLabel.Visibility = workspace is null ? Visibility.Collapsed : Visibility.Visible;
         if (workspace is not null)
         {
-            AddNav(ChatList, "+  Neuer Chat", () => SelectChat(null), false);
             foreach (var item in workspace.Chats.AsEnumerable().Reverse())
-                AddNav(ChatList, item.Title, () => SelectChat(item), chat == item && page == "Lernchat");
+                AddNav(ChatList, item.Title, () => SelectChat(item), chat == item && page == "Lernchat", "\uE134");
         }
-        Breadcrumb.Text = page == "Lernchat" ? chat?.Title ?? "Neues Gespräch" : page;
-        ContextLine.Text = page == "Settings" ? "Local app" : workspace is null ? "Personal study library" :
-            workspace.Name;
-        SettingsNav.Background = page == "Settings" ? Colour("Selected") : Brushes.Transparent;
-        FilterHistory();
-        if (page == "Lernchat")
+        Breadcrumb.Text = page switch
         {
-            var mcp = Button("MCP: " + McpStatus, () => Navigate("MCP tools"), "NavButton");
+            "Home" => "",
+            "Lernchat" => chat?.Title ?? "Neues Gespräch",
+            _ => page
+        };
+        ContextLine.Text = page switch
+        {
+            "Home" => "",
+            "Settings" => "Local app",
+            _ => workspace?.Name ?? ""
+        };
+        ContextLine.Visibility = ContextLine.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        HomeNav.Background = page == "Home" ? Colour("Selected") : Brushes.Transparent;
+        HomeNav.BorderBrush = page == "Home" ? Colour("AccentBorder") : Brushes.Transparent;
+        AutomationProperties.SetItemStatus(HomeNav, page == "Home" ? "Current page" : "");
+        SettingsNav.Background = page == "Settings" ? Colour("Selected") : Brushes.Transparent;
+        SettingsNav.BorderBrush = page == "Settings" ? Colour("AccentBorder") : Brushes.Transparent;
+        SettingsNav.Visibility = page == "Settings" ? Visibility.Collapsed : Visibility.Visible;
+        FilterHistory();
+        if (page == "Settings")
+            HeaderActions.Children.Add(Button("Back", () => Navigate(returnFromSettings), "ToolbarButton"));
+        if (page == "Lernchat" && workspace is not null)
+        {
+            var mcp = Button("Quellen · " + McpStatus, () => Navigate("MCP tools"), "ToolbarButton");
             mcp.ToolTip = "MCP-Quellensuche verwalten";
-            mcp.Margin = new Thickness(0, 0, 8, 0);
+            AutomationProperties.SetName(mcp, "MCP-Quellensuche verwalten");
             HeaderActions.Children.Add(mcp);
         }
-        if (workspace is not null && page is not ("Settings" or "MCP tools"))
+        if (workspace is not null && page is ("Lernchat" or "Materials"))
         {
-            HeaderActions.Children.Add(Button(page == "Lernchat" ? "Notizen" : "Study notes", () =>
+            var notes = Button(page == "Lernchat" ? "Notizen" : "Study notes", () =>
             {
                 showMeta = !showMeta;
                 shownSource = null;
                 RenderInspector();
-            }));
+            }, "ToolbarButton");
+            notes.Margin = new Thickness(4, 0, 0, 0);
+            HeaderActions.Children.Add(notes);
         }
         composer = null;
         PageHost.Content = page switch
         {
+            "Home" => WorkspaceHome(),
             "Settings" => Settings(),
             "MCP tools" => McpSettings(),
-            _ when workspace is null => Welcome(),
-            "Materials" => Materials(workspace),
-            _ => Chat(workspace)
+            "Materials" when workspace is { } item => Materials(item),
+            "Lernchat" when workspace is { } item => Chat(item),
+            _ => WorkspaceHome()
         };
         RenderInspector();
     }
@@ -213,46 +282,56 @@ public partial class MainWindow : Window
 
     private void ToggleLibrary(object sender, RoutedEventArgs args)
     {
-        var visible = Library.Visibility != Visibility.Visible;
+        libraryOpen = !libraryOpen;
+        ApplyLibraryLayout();
+        ResizeInspector();
+    }
+
+    private void ApplyLibraryLayout()
+    {
+        var canShowLibrary = page is not ("Home" or "Settings");
+        LibraryToggle.Visibility = canShowLibrary ? Visibility.Visible : Visibility.Collapsed;
+        var visible = libraryOpen && canShowLibrary;
         Library.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        LibraryWidth.Width = new GridLength(visible ? 224 : 0);
+        LibraryWidth.Width = new GridLength(visible ? 232 : 0);
     }
 
     private void FilterChanged(object sender, TextChangedEventArgs args) => FilterHistory();
 
     private void FilterHistory()
     {
-        if (ChatList is null || FilterHint is null) return;
+        if (ChatList is null || FilterHint is null || EmptyHistory is null) return;
         var query = HistoryFilter.Text.Trim();
         FilterHint.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in ChatList.Children.OfType<Button>())
             button.Visibility = AutomationProperties.GetName(button).Contains(query, StringComparison.CurrentCultureIgnoreCase)
                 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyHistory.Visibility = workspace is not null &&
+            !ChatList.Children.OfType<Button>().Any(button => button.Visibility == Visibility.Visible)
+                ? Visibility.Visible : Visibility.Collapsed;
+        EmptyHistory.Text = query.Length == 0 ? "Noch keine Chats" : "Keine passenden Chats";
     }
 
-    private void AddNav(StackPanel container, string label, Action click, bool active)
+    private void AddNav(StackPanel container, string label, Action click, bool active, string glyph)
     {
         var button = Button(label, click, "NavButton");
-        var split = label.IndexOf("  ", StringComparison.Ordinal);
-        var glyph = split < 1 ? "" : label[..split] switch
-        {
-            "◫" => "\uE8F2", "▤" => "\uE8A5", "□" => "\uE8B7", "+" => "\uE710", _ => ""
-        };
         var row = new DockPanel();
-        if (glyph.Length > 0)
-        {
-            row.Children.Add(new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 14, Width = 24, VerticalAlignment = VerticalAlignment.Center, Foreground = Colour(active ? "Text" : "Muted") });
-        }
-        row.Children.Add(new TextBlock { Text = glyph.Length > 0 ? label[(split + 2)..] : label, TextWrapping = TextWrapping.NoWrap,
+        var icon = Glyph(glyph, active ? "Primary" : "Muted");
+        icon.Width = 25;
+        row.Children.Add(icon);
+        row.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.NoWrap,
             FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
         button.Content = row;
+        button.ToolTip = label;
         AutomationProperties.SetName(button, label);
         if (active)
         {
             button.FontWeight = FontWeights.SemiBold;
             if (container == ChatList || container == Navigation && (chat is null || page != "Lernchat"))
+            {
                 button.Background = Colour("Selected");
+                button.BorderBrush = Colour("AccentBorder");
+            }
             else if (container == WorkspaceList)
                 button.BorderBrush = Colour("Border");
         }
@@ -262,9 +341,9 @@ public partial class MainWindow : Window
     private void ResizeInspector()
     {
         var width = ActualWidth > 0 ? ActualWidth : Width;
-        var open = showMeta || shownSource is not null;
-        var overlay = open && width < 970;
-        InspectorWidth.Width = new GridLength(open && !overlay ? 318 : 0);
+        var open = page is not ("Home" or "Settings" or "MCP tools") && (showMeta || shownSource is not null);
+        var overlay = open && width - LibraryWidth.Width.Value < 765;
+        InspectorWidth.Width = new GridLength(open && !overlay ? 312 : 0);
         Grid.SetColumn(Inspector, overlay ? 1 : 2);
         Panel.SetZIndex(Inspector, overlay ? 5 : 0);
         Inspector.Width = overlay ? 278 : double.NaN;
@@ -274,6 +353,7 @@ public partial class MainWindow : Window
 
     private void OpenSource(SourceRef reference)
     {
+        if (page == "Home") Navigate("Materials");
         shownSource = reference;
         showMeta = false;
         RenderInspector();
@@ -401,7 +481,7 @@ public partial class MainWindow : Window
             chat = workspace?.Chats.LastOrDefault();
             shownSource = null;
             showMeta = false;
-            Navigate("Lernchat");
+            Navigate("Home");
         }
         catch (Exception error) { Say(error.Message, true); }
     }

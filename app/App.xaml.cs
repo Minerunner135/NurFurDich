@@ -1,6 +1,7 @@
 using System.IO;
 using System.Threading;
 using System.Windows;
+using System.Windows.Media;
 
 namespace NurFurDich;
 
@@ -11,6 +12,15 @@ public partial class App : Application
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-GB");
         System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en-GB");
         base.OnStartup(e);
+        if (SystemParameters.HighContrast)
+        {
+            UseSystemBrush(SystemColors.WindowBrush, "AppBrush", "Main", "Sidebar", "Surface", "Raised");
+            UseSystemBrush(SystemColors.WindowTextBrush, "Text", "Secondary", "Muted", "Warning", "Error", "Success",
+                "Line", "Border", "StrongBorder", "AccentBorder");
+            UseSystemBrush(SystemColors.HighlightBrush, "Primary", "Focus");
+            UseSystemBrush(SystemColors.HighlightTextBrush, "Ink");
+            UseSystemBrush(SystemColors.ControlBrush, "Hover", "Selected", "AccentSurface");
+        }
         if (e.Args is ["--mcp-study-sources", var statePath, var workspace])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -69,9 +79,10 @@ public partial class App : Application
                 sampleWorkspace.Chats.Add(conversation);
                 window.CaptureConversation(conversation, testRoot);
                 window.CaptureForReview("MCP tools", Path.Combine(testRoot, "mcp-tools.png"));
-                window.CaptureForReview("Settings", Path.Combine(testRoot, "settings.png"));
+                window.CaptureSettingsSections(testRoot);
+                window.VerifyWorkspaceHome(testRoot);
                 window.Close();
-                File.WriteAllText(reportPath, "PASS: readable Settings popups, English interface navigation, PDF imports without generated objectives, first-run storage, migration, repeated startup, and cross-process MCP stdio handshake and source lookup with simulated API-key and ChatGPT-plan streaming, quota handling, separate billing and encrypted ChatGPT session storage.");
+                File.WriteAllText(reportPath, "PASS: workspace overview and navigation, material filename filtering, Settings sections and popups, PDF imports without generated objectives, first-run storage, migration, repeated startup, and cross-process MCP stdio handshake and source lookup with simulated API-key and ChatGPT-plan streaming, quota handling, separate billing and encrypted ChatGPT session storage.");
                 Shutdown();
             }
             catch (Exception error)
@@ -109,5 +120,10 @@ public partial class App : Application
             MessageBox.Show("Could not open the local data.\n\n" + error.Message, "Nur Für Dich");
             Shutdown(1);
         }
+    }
+
+    private void UseSystemBrush(Brush brush, params string[] keys)
+    {
+        foreach (var key in keys) Resources[key] = brush;
     }
 }
