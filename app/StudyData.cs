@@ -46,7 +46,8 @@ internal sealed record ApiCharge(Guid Id, string Month, decimal Amount);
 
 internal sealed class Conversation
 {
-    public string Title { get; set; } = "Neuer Chat";
+    public const string DefaultTitle = "Neuer Chat";
+    public string Title { get; set; } = DefaultTitle;
     public List<ChatMessage> Messages { get; set; } = [];
 }
 
@@ -59,7 +60,6 @@ internal sealed class ApiSettings
     public decimal InputPrice { get; set; }
     public decimal OutputPrice { get; set; }
     public bool ShareSources { get; set; }
-    public bool ShareHistory { get; set; }
 }
 
 internal sealed class StudyStore

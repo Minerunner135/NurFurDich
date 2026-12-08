@@ -57,16 +57,18 @@ public partial class App : Application
         {
             try
             {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 var testRoot = Path.GetDirectoryName(Path.GetFullPath(reportPath))!;
                 StoragePaths.VerifyMigration(testRoot);
                 await SmokeTest.VerifyStudyTools(testRoot);
                 await ChatGptSignIn.VerifyProtectedStorage(testRoot);
+                await SmokeTest.VerifyChatDelivery(testRoot);
                 var store = new StudyStore(Path.Combine(testRoot, "ui"));
                 store.Data.Workspaces.Add(new Workspace { Name = "Networking" });
-                ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 var window = new MainWindow(store);
                 window.Show();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                await window.VerifyWindowControls();
                 window.VerifyLibraryControls();
                 await window.VerifySettingsPopups();
                 window.CaptureForReview("Lernchat", Path.Combine(testRoot, "study-chat.png"));
@@ -82,7 +84,7 @@ public partial class App : Application
                 window.CaptureSettingsSections(testRoot);
                 window.VerifyWorkspaceHome(testRoot);
                 window.Close();
-                File.WriteAllText(reportPath, "PASS: workspace overview and navigation, material filename filtering, Settings sections and popups, PDF imports without generated objectives, first-run storage, migration, repeated startup, and cross-process MCP stdio handshake and source lookup with simulated API-key and ChatGPT-plan streaming, quota handling, separate billing and encrypted ChatGPT session storage.");
+                File.WriteAllText(reportPath, "PASS: 100-message chat context and isolated conversations, paced reveal for buffered replies, formatted chat streaming and word fade, immediate chat delivery, message animation, draft recovery on cancellation, window controls and native title-bar hit testing, workspace overview and navigation, material filename filtering, Settings sections and popups, PDF imports without generated objectives, first-run storage, migration, repeated startup, and cross-process MCP stdio handshake and source lookup with simulated API-key and ChatGPT-plan streaming, quota handling, separate billing and encrypted ChatGPT session storage.");
                 Shutdown();
             }
             catch (Exception error)

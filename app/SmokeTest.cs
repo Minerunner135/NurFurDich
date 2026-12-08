@@ -7,8 +7,10 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace NurFurDich;
 
@@ -132,7 +134,8 @@ internal static class SmokeTest
             () => throw new InvalidDataException("The plan route tried to read an API key."),
             _ => Task.FromResult("test-plan-token"));
         var planAnswer = await planGateway.Send("What is subnetting?", CancellationToken.None,
-            studyTools: planTools, citationCount: () => sources.Count);
+            studyTools: planTools, citationCount: () => sources.Count,
+            history: [new ChatMessage("Tutor", "We were studying networks.", [])]);
         Require(planAnswer.Sources.SequenceEqual([1]) && planTools.WasCalled, "The plan route lost its MCP source citation.");
         Require(planHandler.Calls == 2 && store.Data.Charges.Count == 2, "The ChatGPT plan route changed the API ledger.");
         planHandler.Refuse = true;
@@ -182,6 +185,10 @@ internal static class SmokeTest
                 Require(!payload.TryGetProperty("max_output_tokens", out _) &&
                     payload.GetProperty("model").GetString() == "test-plan-model", "The ChatGPT plan request fields were incorrect.");
                 Require(tool.GetProperty("type").GetString() == "namespace", "The plan route requires a namespace.");
+                var prior = payload.GetProperty("input")[0];
+                Require(prior.GetProperty("role").GetString() == "assistant" &&
+                    prior.GetProperty("content").GetString() == "We were studying networks.",
+                    "The ChatGPT plan route lost its chat history.");
                 tool = tool.GetProperty("tools")[0];
             }
             Require(tool.GetProperty("name").GetString() == "search_study_sources", "The MCP tool was not advertised.");
@@ -194,7 +201,8 @@ internal static class SmokeTest
             else
             {
                 Require(payload.GetProperty("tool_choice").GetString() == "none", "A second tool call was allowed.");
-                var result = payload.GetProperty("input")[2];
+                var input = payload.GetProperty("input");
+                var result = input[input.GetArrayLength() - 1];
                 Require(result.GetProperty("call_id").GetString() == "call_test" &&
                     result.GetProperty("output").GetString()!.Contains("smaller networks") &&
                     !result.GetProperty("output").GetString()!.Contains("Private fixture"),
@@ -216,9 +224,31 @@ internal static class SmokeTest
         if (!condition) throw new InvalidDataException(message);
     }
 
-    private sealed class TestEndpoint : HttpMessageHandler
+    internal static async Task VerifyChatDelivery(string root)
+    {
+        var store = new StudyStore(Path.Combine(root, "chat-delivery"));
+        var workspace = new Workspace { Name = "Chat delivery test" };
+        store.Data.Workspaces.Add(workspace);
+        store.Data.Api.Budget = 1;
+        store.Data.Api.InputPrice = 1;
+        store.Data.Api.OutputPrice = 1;
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new TestEndpoint(reply.Task);
+        using var client = new HttpClient(handler);
+        var window = new MainWindow(store, new OpenAi(store, client, () => "test-key"));
+        window.Show();
+        try
+        {
+            await window.VerifyChatDelivery(reply);
+            await window.VerifyChatContext(workspace, handler.Inputs);
+        }
+        finally { window.Close(); }
+    }
+
+    private sealed class TestEndpoint(Task? replyGate = null) : HttpMessageHandler
     {
         public int Calls { get; private set; }
+        public List<JsonElement> Inputs { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -226,10 +256,12 @@ internal static class SmokeTest
             Require(request.RequestUri?.AbsoluteUri == "https://api.openai.com/v1/responses", "Unexpected API endpoint.");
             Require(request.Headers.Authorization?.Parameter == "test-key", "Missing credential.");
             using var sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Inputs.Add(sent.RootElement.GetProperty("input").Clone());
             Require(!sent.RootElement.GetProperty("store").GetBoolean(), "Response storage must be disabled.");
             Require(sent.RootElement.GetProperty("stream").GetBoolean(), "Streaming must be enabled.");
             Require(sent.RootElement.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean(),
                 "Structured output must be strict.");
+            if (replyGate is not null) await replyGate.WaitAsync(cancellationToken);
             const string modelOutput = "{\"text\":\"Explained well.\\nKeep going.\",\"sources\":[1,9,1]}";
             var result = JsonSerializer.Serialize(new
             {
@@ -251,18 +283,320 @@ internal static class SmokeTest
 
 public partial class MainWindow
 {
+    internal async Task VerifyChatContext(Workspace active, IReadOnlyList<JsonElement> requests)
+    {
+        var longChat = new Conversation { Title = "History limit test" };
+        var secondChat = new Conversation { Title = "Separate conversation" };
+        var anotherWorkspace = new Workspace { Name = "Separate workspace" };
+        var outside = new Conversation { Title = "Outside conversation" };
+        outside.Messages.Add(new ChatMessage("Du", "Other workspace marker", []));
+        anotherWorkspace.Chats.Add(outside);
+        store.Data.Workspaces.Add(anotherWorkspace);
+        active.Meta.Add(new ChatMessage("Tutor", "Notes marker", []));
+        secondChat.Messages.Add(new ChatMessage("You", "Second chat marker", []));
+        active.Chats.AddRange([longChat, secondChat]);
+
+        const int total = OpenAi.HistoryLimit + 2;
+        for (int index = 0; index < total; index++)
+            longChat.Messages.Add(new ChatMessage(index % 2 == 0 ? "Du" : "Tutor",
+                $"History entry {index:000} " + new string('x', index == 2 ? 1_200 : 460), []));
+        var expected = longChat.Messages.TakeLast(OpenAi.HistoryLimit)
+            .Select(message => (message.Role == "Tutor" ? "assistant" : "user", message.Text)).ToArray();
+        await SendIn(longChat, "Current question");
+        VerifyRequest([.. expected, ("user", "Current question")]);
+
+        await SendIn(secondChat, "Question in second chat");
+        VerifyRequest([("user", "Second chat marker"), ("user", "Question in second chat")]);
+
+        var chatCount = active.Chats.Count;
+        HistorySearchToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        HistoryFilter.Text = "a filter that excludes new chats";
+        NewChatButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var created = chat ?? throw new InvalidOperationException("The new chat was not selected.");
+        var newRow = ChatList.Children.OfType<Border>().First();
+        var newSelection = ((DockPanel)newRow.Child).Children.OfType<Button>().Last();
+        var savedWorkspace = new StudyStore(Path.GetDirectoryName(store.StatePath)!).Data.Workspaces.Single(item => item.Id == active.Id);
+        if (active.Chats.Count != chatCount + 1 || active.Chats.Last() != created || created.Messages.Count != 0 ||
+            savedWorkspace.Chats.Last().Title != Conversation.DefaultTitle || page != "Lernchat" ||
+            HistoryFilter.Text.Length != 0 || newRow.Visibility != Visibility.Visible || !Selector.GetIsSelected(newRow) ||
+            System.Windows.Automation.AutomationProperties.GetItemStatus(newSelection) != "Aktiver Chat")
+            throw new InvalidOperationException("The plus button did not save, show and select the new chat immediately.");
+
+        const string question = "Question in a new chat";
+        PutInComposer(question);
+        await Send(composer ?? throw new InvalidOperationException("Missing test editor."));
+        VerifyRequest([("user", question)]);
+        if (chat != created || active.Chats.Count != chatCount + 1 || created.Title != question ||
+            created.Messages.Count != 2)
+            throw new InvalidOperationException("Sending the first message created a second chat or did not title the selected chat.");
+
+        var row = ChatList.Children.OfType<Border>().First();
+        var menuButton = ((DockPanel)row.Child).Children.OfType<Button>().First();
+        menuButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var menu = menuButton.ContextMenu;
+        if (!menu.IsOpen || !menu.Items.OfType<MenuItem>().Select(item => item.Header)
+                .SequenceEqual(new[] { "Umbenennen", "Löschen" }))
+            throw new InvalidOperationException("The chat actions did not open from the row.");
+        menu.IsOpen = false;
+
+        PutInComposer("Keep my draft");
+        SetChatTitle(created, "Renamed test chat");
+        if (Breadcrumb.Text != "Renamed test chat" || composer?.Text != "Keep my draft" ||
+            active.Chats.Last().Title != "Renamed test chat" || Reload().Chats.Last().Title != "Renamed test chat")
+            throw new InvalidOperationException("Renaming did not preserve the current chat and save its title.");
+        DeleteChat(created);
+        if (active.Chats.Contains(created) || Reload().Chats.Any(item => item.Title == "Renamed test chat") ||
+            chat != secondChat || page != "Lernchat")
+            throw new InvalidOperationException("Deleting did not save the removal and select the next chat.");
+
+        showMeta = true;
+        RenderInspector();
+        var noteSections = (StackPanel)((ScrollViewer)InspectorHost.Content).Content;
+        var noteChat = (StackPanel)noteSections.Children.OfType<Border>().Last().Child;
+        var noteEditor = noteChat.Children.OfType<TextBox>().Single();
+        noteEditor.Text = "Question about notes";
+        await Send(noteEditor, meta: true);
+        VerifyRequest([("assistant", "Notes marker"), ("user", "Question about notes")]);
+
+        Workspace Reload() => new StudyStore(Path.GetDirectoryName(store.StatePath)!).Data.Workspaces.Single(item => item.Id == active.Id);
+
+        async Task SendIn(Conversation target, string question)
+        {
+            SelectChat(target);
+            PutInComposer(question);
+            await Send(composer ?? throw new InvalidOperationException("Missing test editor."));
+        }
+
+        void VerifyRequest((string Role, string Text)[] messages)
+        {
+            var sent = requests[^1].EnumerateArray().Select(item =>
+                (item.GetProperty("role").GetString() ?? throw new InvalidDataException("Missing message role."),
+                 item.GetProperty("content").GetString() ?? throw new InvalidDataException("Missing message text."))).ToArray();
+            if (!sent.SequenceEqual(messages))
+                throw new InvalidOperationException("The request did not contain exactly the current conversation's full context.");
+        }
+    }
+
+    internal async Task VerifyChatDelivery(TaskCompletionSource reply)
+    {
+        VerifyStreamingFormatting();
+        await VerifyBurstPlayback();
+        Navigate("Lernchat");
+        UpdateLayout();
+        const string original = "  Meine Testfrage  ";
+        PutInComposer(original);
+        var editor = composer ?? throw new InvalidOperationException("The composer was not created.");
+        var question = (TextBlock)QuestionBubble(original, compact: false).Child;
+        var replyDocument = CreateAnswer("Tutor", compact: false).View.Document;
+        var chatTypeface = new Typeface(question.FontFamily, question.FontStyle, question.FontWeight, question.FontStretch);
+        if (!chatTypeface.TryGetGlyphTypeface(out var face) ||
+            !face.FamilyNames.Values.Contains("Cantarell") ||
+            !face.CharacterToGlyphMap.ContainsKey('ä') ||
+            !replyDocument.FontFamily.Equals(question.FontFamily) ||
+            editor.FontFamily.Equals(question.FontFamily) || HomeNav.FontFamily.Equals(question.FontFamily))
+            throw new InvalidOperationException("Cantarell was not loaded for message bodies only.");
+        editor.Select(2, 5);
+        var first = Send(editor);
+        var clearedWhileSending = editor.Text.Length == 0 && draft.Length == 0 && editor.IsReadOnly &&
+            !first.IsCompleted && chatTimeline?.Children.OfType<StackPanel>().Any() == true;
+        var hasAnimation = !SystemParameters.ClientAreaAnimation ||
+            MessageMotionLayer.Children.Count == 1 &&
+            MessageMotionLayer.Children[0] is Border { RenderTransform: TransformGroup motion } &&
+            motion.Children.All(transform => transform.HasAnimatedProperties);
+        pending?.Cancel();
+        await first;
+        if (!clearedWhileSending || !hasAnimation)
+            throw new InvalidOperationException("A question did not leave the composer immediately.");
+        if (editor.Text != original || editor.SelectionStart != 2 || editor.SelectionLength != 5 ||
+            editor.IsReadOnly || MessageMotionLayer.Children.Count != 0)
+            throw new InvalidOperationException("Cancelling a question did not restore the draft and clear its animation.");
+
+        var second = Send(editor);
+        var clearedAgain = editor.Text.Length == 0;
+        var liveAnswer = chatTimeline!.Children.OfType<StackPanel>().Last().Children.OfType<StackPanel>().Single();
+        var liveView = liveAnswer.Children.OfType<RichTextBox>().Single();
+        var originalTimeline = chatTimeline;
+        var readingOffset = await VerifyChatWheel(originalTimeline);
+        reply.SetResult();
+        await second;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (originalTimeline.Parent is not ScrollViewer viewer || Math.Abs(viewer.VerticalOffset - readingOffset) > 1)
+            throw new InvalidOperationException("The live answer pulled the chat away from the reading position.");
+        if (!clearedAgain || composer?.Text.Length != 0 || MessageMotionLayer.Children.Count != 0 ||
+            chat?.Messages.Count != 2 || chat.Messages[0].Text != original.Trim())
+            throw new InvalidOperationException("A delivered question was not recorded exactly once with an empty composer.");
+        if (chatTimeline != originalTimeline || liveAnswer.Children.OfType<RichTextBox>().Single() != liveView ||
+            !new System.Windows.Documents.TextRange(liveView.Document.ContentStart, liveView.Document.ContentEnd)
+                .Text.Contains("Explained well.", StringComparison.Ordinal))
+            throw new InvalidOperationException("The streamed answer was replaced instead of completed in place.");
+    }
+
+    private async Task<double> VerifyChatWheel(StackPanel timeline)
+    {
+        if (timeline.Parent is not ScrollViewer viewer ||
+            chatScroll is not { } motion)
+            throw new InvalidOperationException("The chat scroll viewer was not created.");
+        timeline.Children.Insert(0, new Border { Height = 1500 });
+        motion.ScrollToEnd();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var bottom = viewer.VerticalOffset;
+        if (bottom < 100 || !motion.IsAtEnd)
+            throw new InvalidOperationException("The chat did not start at the bottom.");
+
+        var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 120)
+        {
+            RoutedEvent = PreviewMouseWheelEvent
+        };
+        timeline.RaiseEvent(wheel);
+        if (!wheel.Handled || (SystemParameters.ClientAreaAnimation &&
+            Math.Abs(viewer.VerticalOffset - bottom) > 1))
+            throw new InvalidOperationException("The chat did not ease into its wheel movement.");
+        if (SystemParameters.ClientAreaAnimation && motion.IsAtEnd)
+            throw new InvalidOperationException("Scrolling up did not immediately stop following replies.");
+
+        await Task.Delay(650);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (bottom - viewer.VerticalOffset is < 40 or > 52 || motion.IsAtEnd)
+            throw new InvalidOperationException("One wheel step did not move by roughly two lines.");
+        return viewer.VerticalOffset;
+    }
+
+    private async Task VerifyBurstPlayback()
+    {
+        const string burst = "Diese simulierte Antwort kommt in einem Paket. Trotzdem werden ihre Wörter über mehrere sichtbare Schritte eingeblendet.";
+        var answer = CreateAnswer("Tutor", compact: false);
+        var steps = new List<(string Text, bool Complete)>();
+        var animation = new ChatAnswerPlayback((text, complete) =>
+        {
+            steps.Add((text, complete));
+            answer.Update(text, complete);
+        }, enabled: true, CancellationToken.None);
+
+        animation.Push(burst);
+        var drained = animation.FinishAsync(burst);
+        if (steps.Count != 1 || steps[0].Complete || steps[0].Text.Length >= burst.Length || drained.IsCompleted)
+            throw new InvalidOperationException("A buffered answer appeared as one block.");
+        await drained;
+        if (steps.Count < 4 || steps[^1] != (burst, true) ||
+            steps.Zip(steps.Skip(1)).Any(pair => !pair.Second.Text.StartsWith(pair.First.Text, StringComparison.Ordinal)))
+            throw new InvalidOperationException("The buffered answer did not reveal progressively.");
+        var displayed = new System.Windows.Documents.TextRange(answer.View.Document.ContentStart, answer.View.Document.ContentEnd);
+        if (displayed.Text.TrimEnd() != burst)
+            throw new InvalidOperationException("Paced reveal did not preserve the full response.");
+    }
+
+    private void VerifyStreamingFormatting()
+    {
+        const string sample = "## Überblick\r\n\r\nEin kurzer Einstieg.\n\n- Ein **fettes Wort** und \u0060Code\u0060.\n- Noch ein Punkt\n\n### Nächste Schritte\n1. Erst prüfen\n2. Dann üben\n\n\u0060\u0060\u0060\nCode  mit Abstand\n\u0060\u0060\u0060\n\nLetzter Absatz.";
+        var live = CreateAnswer("Tutor", compact: false);
+        var saved = CreateAnswer("Tutor", compact: false);
+        for (int index = 1; index <= sample.Length; index++)
+            live.Update(sample[..index], reveal: false);
+        var first = live.View.Document.Blocks.FirstBlock;
+        live.Update(sample, complete: true, reveal: false);
+        saved.Update(sample, complete: true, reveal: false);
+        if (live.View.Document.Blocks.FirstBlock != first || Plain(live) != Plain(saved) ||
+            !Plain(live).Contains("•  Ein fettes Wort und Code.", StringComparison.Ordinal) ||
+            !Plain(live).Contains("2.  Dann üben", StringComparison.Ordinal) ||
+            !Plain(live).Contains("Code  mit Abstand", StringComparison.Ordinal) ||
+            !Plain(live).Contains("Letzter Absatz.", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Split Markdown chunks did not preserve the final layout and text.\nStreamed: {Plain(live)}\nSaved: {Plain(saved)}");
+
+        var blocks = live.View.Document.Blocks.OfType<System.Windows.Documents.Paragraph>().ToArray();
+        if (blocks.Length != 9 || blocks[0].FontSize <= blocks[4].FontSize ||
+            blocks[4].FontSize <= blocks[1].FontSize || blocks[4].Margin.Top <= blocks[2].Margin.Top ||
+            blocks[2].TextIndent >= 0 || blocks[3].Margin.Top >= blocks[2].Margin.Top ||
+            blocks[5].TextIndent >= 0)
+            throw new InvalidOperationException("The summary lost its heading hierarchy, paragraph spacing or list indents.");
+
+        var fade = CreateAnswer("Tutor", compact: false);
+        fade.Update("Erstes zweites drit");
+        if (Plain(fade).Contains("drit", StringComparison.Ordinal))
+            throw new InvalidOperationException("The stream exposed a partial word.");
+        if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast &&
+            !fade.View.Document.Blocks.OfType<System.Windows.Documents.Paragraph>()
+                .SelectMany(paragraph => paragraph.Inlines.OfType<System.Windows.Documents.Run>())
+                .Any(run => run.Foreground.HasAnimatedProperties))
+            throw new InvalidOperationException("New words did not fade in.");
+
+        static string Plain(ChatAnswer answer) =>
+            new System.Windows.Documents.TextRange(answer.View.Document.ContentStart, answer.View.Document.ContentEnd).Text;
+    }
+
+    internal async Task VerifyWindowControls()
+    {
+        var surface = (FrameworkElement)Content;
+        var window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        const int caption = 2;
+        const int client = 1;
+        const int topResizeBorder = 12;
+        if (HitTest(surface.PointToScreen(new Point(surface.ActualWidth / 2, 20))) != caption ||
+            HitTest(surface.PointToScreen(new Point(surface.ActualWidth / 2, 1))) != topResizeBorder ||
+            HitTest(HomeNav.PointToScreen(new Point(HomeNav.ActualWidth / 2, HomeNav.ActualHeight / 2))) != client ||
+            HitTest(ResizeWindowButton.PointToScreen(new Point(18, 16))) != client)
+            throw new InvalidOperationException("The integrated title bar did not expose its drag, resize and button areas.");
+
+        var normalHeight = WindowToolbar.ActualHeight;
+        await Click(ResizeWindowButton);
+        if (WindowState != WindowState.Maximized)
+            throw new InvalidOperationException("The maximize button did not maximize the window.");
+        UpdateLayout();
+        var topLeft = WindowToolbar.PointToScreen(new Point(0, 0));
+        var rightEdge = WindowToolbar.PointToScreen(new Point(WindowToolbar.ActualWidth, 0));
+        if (!TryGetMonitorWorkArea(window, out var workArea) ||
+            Math.Abs(topLeft.X - workArea.Left) > 2 || Math.Abs(topLeft.Y - workArea.Top) > 2 ||
+            Math.Abs(rightEdge.X - workArea.Right) > 2 || WindowToolbar.ActualHeight != normalHeight)
+            throw new InvalidOperationException($"The maximized title bar is clipped or inset. " +
+                $"Visible area starts at ({workArea.Left}, {workArea.Top}), toolbar starts at {topLeft}, height {WindowToolbar.ActualHeight}.");
+        if (HitTest(WindowToolbar.PointToScreen(new Point(WindowToolbar.ActualWidth / 2, normalHeight - 2))) != caption)
+            throw new InvalidOperationException("The maximized title bar cannot be dragged across its full height.");
+        await Click(ResizeWindowButton);
+        if (WindowState != WindowState.Normal || WindowFrame.Margin != new Thickness())
+            throw new InvalidOperationException("The restore button did not restore the window.");
+        await Click(MinimizeWindowButton);
+        if (WindowState != WindowState.Minimized)
+            throw new InvalidOperationException("The minimize button did not minimize the window.");
+        SystemCommands.RestoreWindow(this);
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        if (WindowState != WindowState.Normal)
+            throw new InvalidOperationException("The minimized window could not be restored.");
+
+        async Task Click(Button button)
+        {
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        }
+
+        int HitTest(Point screenPoint)
+        {
+            const uint wmNcHitTest = 0x0084;
+            var packed = unchecked((int)((uint)(ushort)(int)screenPoint.X | ((uint)(ushort)(int)screenPoint.Y << 16)));
+            return (int)SendMessage(window, wmNcHitTest, 0, packed);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
     internal void VerifyLibraryControls()
     {
         if (page != "Home" || LibraryWidth.Width.Value != 0)
             throw new InvalidOperationException("The app did not start on the workspace overview.");
         Navigate("Lernchat");
+        VerifyStatusOverlay();
         HistoryFilter.Text = "A search that matches nothing";
-        if (ChatList.Children.OfType<System.Windows.Controls.Button>().Any(b => b.IsVisible))
+        if (ChatList.Children.OfType<Border>().Any(row => row.IsVisible))
             throw new InvalidOperationException("Conversation filtering failed.");
         HistoryFilter.Clear();
-        ToggleLibrary(this, new RoutedEventArgs());
-        if (LibraryWidth.Width.Value != 0) throw new InvalidOperationException("The sidebar did not close.");
-        ToggleLibrary(this, new RoutedEventArgs());
+        LibraryBookmark.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (Library.Visibility != Visibility.Collapsed || LibraryWidth.Width.Value != 0 ||
+            LibraryBookmark.Visibility != Visibility.Visible || LibraryBookmark.IsChecked != false ||
+            Grid.GetColumn(LibraryBookmark) != 1 || Grid.GetRow(LibraryBookmark) != 1)
+            throw new InvalidOperationException("The sidebar did not close and leave its bookmark at the left edge.");
+        LibraryBookmark.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (Library.Visibility != Visibility.Visible || LibraryBookmark.Visibility != Visibility.Visible ||
+            LibraryBookmark.IsChecked != true || LibraryWidth.Width.Value <= 0)
+            throw new InvalidOperationException("The sidebar did not reopen with its bookmark attached.");
         if (Navigation.Children.Count != 2)
             throw new InvalidOperationException("The old learning workflow is still visible.");
         foreach (var title in new[] { "Materials", "Lernchat" })
@@ -281,6 +615,23 @@ public partial class MainWindow
         if (draft != "Practice question") throw new InvalidOperationException("Chat input failed.");
         PutInComposer("");
         VerifyChatEnter();
+    }
+
+    private void VerifyStatusOverlay()
+    {
+        var editor = composer ?? throw new InvalidOperationException("Missing composer for layout check.");
+        UpdateLayout();
+        var size = PageHost.RenderSize;
+        var position = editor.TranslatePoint(new Point(0, 0), this);
+        Say("Anfrage wird an OpenAI gesendet …");
+        UpdateLayout();
+        if (!StatusText.IsVisible || StatusText.IsHitTestVisible || PageHost.RenderSize != size ||
+            editor.TranslatePoint(new Point(0, 0), this) != position)
+            throw new InvalidOperationException("The status overlay moved or blocked the chat.");
+        Say("");
+        UpdateLayout();
+        if (StatusText.IsVisible || PageHost.RenderSize != size || editor.TranslatePoint(new Point(0, 0), this) != position)
+            throw new InvalidOperationException("Removing the status overlay moved the chat.");
     }
 
     private static void VerifyChatEnter()
@@ -319,8 +670,9 @@ public partial class MainWindow
         model.ItemsSource = new[] { new ChatGptModel("mock", "Example model") };
         await CheckPopup(model);
         tabs.SelectedIndex = 1;
-        if (tabs.SelectedContent is not ScrollViewer privacy || Find<CheckBox>(privacy).Count() != 2)
-            throw new InvalidDataException("Privacy settings did not show both sharing controls.");
+        if (tabs.SelectedContent is not ScrollViewer privacy || Find<CheckBox>(privacy).Count() != 1 ||
+            !Find<TextBlock>(privacy).Any(label => label.Text.Contains("earlier messages", StringComparison.Ordinal)))
+            throw new InvalidDataException("Privacy settings did not explain the tutor's chat history policy.");
         tabs.SelectedIndex = 2;
         if (tabs.SelectedContent is not ScrollViewer backups ||
             !Find<Button>(backups).Any(button => Equals(button.Content, "Export ZIP")))
@@ -375,8 +727,24 @@ public partial class MainWindow
     internal void CaptureConversation(Conversation conversation, string root)
     {
         SelectChat(conversation);
+        if (HistorySearch.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Chat history search should start collapsed.");
+        HistorySearchToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (HistorySearch.Visibility != Visibility.Visible)
+            throw new InvalidDataException("Chat history search did not open.");
+        HistoryFilter.Text = "unmatched";
+        if (ChatList.Children.OfType<Border>().Any(row => row.Visibility == Visibility.Visible))
+            throw new InvalidDataException("Chat history search did not hide a non-matching chat.");
+        HistorySearchToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (HistorySearch.Visibility != Visibility.Collapsed || HistoryFilter.Text.Length != 0 ||
+            !ChatList.Children.OfType<Border>().Any(row => row.Visibility == Visibility.Visible))
+            throw new InvalidDataException("Closing chat history search did not restore the list.");
         CaptureForReview("Lernchat", Path.Combine(root, "conversation.png"));
+        BookmarkSlide.BeginAnimation(TranslateTransform.XProperty, null);
         CaptureForReview("Lernchat", Path.Combine(root, "conversation-narrow.png"), width: 820);
+        libraryOpen = false;
+        CaptureForReview("Lernchat", Path.Combine(root, "conversation-bookmark.png"), width: 820);
+        libraryOpen = true;
         showMeta = true;
         CaptureForReview("Lernchat", Path.Combine(root, "conversation-notes.png"), width: 1180);
         showMeta = false;

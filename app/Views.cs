@@ -3,11 +3,10 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using System.Text.RegularExpressions;
 using Windows.Storage;
 using Windows.Storage.Streams;
 
@@ -103,19 +102,10 @@ public partial class MainWindow
         AutomationProperties.SetHelpText(button, counts);
 
         var tile = new DockPanel();
-        var top = new Border
-        {
-            Background = Colour("Surface"), BorderBrush = Colour("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
-            Height = 54, Padding = new Thickness(15, 0, 15, 0), CornerRadius = new CornerRadius(7, 7, 0, 0)
-        };
-        var marks = new DockPanel();
-        var arrow = Glyph("\uE76C", "Muted", 12);
-        DockPanel.SetDock(arrow, Dock.Right);
-        marks.Children.Add(arrow);
-        marks.Children.Add(Glyph("\uE8B7", "Secondary", 19));
-        top.Child = marks;
-        DockPanel.SetDock(top, Dock.Top);
-        tile.Children.Add(top);
+        var icon = Glyph("\uE8B7", "Muted", 20);
+        icon.Margin = new Thickness(16, 16, 16, 0);
+        DockPanel.SetDock(icon, Dock.Top);
+        tile.Children.Add(icon);
 
         var labels = Stack(15);
         labels.VerticalAlignment = VerticalAlignment.Bottom;
@@ -138,8 +128,9 @@ public partial class MainWindow
         shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var reading = new StackPanel { Margin = new Thickness(28, 28, 28, 12), MaxWidth = 700 };
         var timeline = Scroll(reading);
+        var scrollMotion = new ChatScrollMotion(timeline);
         chatTimeline = reading;
-        chatScroll = timeline;
+        chatScroll = scrollMotion;
         shell.Children.Add(timeline);
         if (chat is null || chat.Messages.Count == 0)
         {
@@ -171,7 +162,7 @@ public partial class MainWindow
         {
             foreach (var message in chat.Messages)
                 AppendMessage(reading, item, message);
-            timeline.Loaded += (_, _) => timeline.ScrollToEnd();
+            timeline.Loaded += (_, _) => scrollMotion.ScrollToEnd();
         }
 
         var composerArea = new StackPanel { MaxWidth = 700, Margin = new Thickness(24, 8, 24, 10) };
@@ -181,30 +172,27 @@ public partial class MainWindow
         var frame = new Border { Style = StyleFor("ComposerFrame"), Child = inputRow };
         composerArea.Children.Add(frame);
         var inputArea = new Grid();
+        var editor = Field("Nachricht an den Tutor", draft, 10_000);
         var attach = IconAction("\uE723", "PDF anhängen", () => Import(item));
         attach.VerticalAlignment = VerticalAlignment.Bottom;
         inputRow.Children.Add(attach);
         var apiSettings = store.Data.Api;
         var modelName = apiSettings.UseChatGptPlan ?
             (string.IsNullOrEmpty(apiSettings.ChatGptModel) ? "ChatGPT" : apiSettings.ChatGptModel) : apiSettings.Model;
-        var send = IconAction("\uE724", "Nachricht senden", () => Send(), "SendButton");
+        var send = IconAction("\uE724", "Nachricht senden", async () => await Send(editor), "SendButton");
         send.VerticalAlignment = VerticalAlignment.Bottom;
         send.IsEnabled = !string.IsNullOrWhiteSpace(draft);
-        send.ToolTip = "Senden · Enter";
+        send.ToolTip = ChatKeyboardHint + $"\nBis zu {OpenAi.HistoryLimit} frühere Nachrichten aus diesem Chat werden an OpenAI mitgesendet.";
         DockPanel.SetDock(send, Dock.Right);
         inputRow.Children.Add(send);
         inputRow.Children.Add(inputArea);
-        var footer = new DockPanel { Margin = new Thickness(3, 2, 3, 0) };
-        var shortcut = Text(ChatKeyboardHint, 11, "Muted");
-        shortcut.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(shortcut, Dock.Right);
-        footer.Children.Add(shortcut);
         var model = Button(modelName + "  ›", () =>
         {
             settingsSection = 0;
             Navigate("Settings");
         }, "NavButton");
         model.HorizontalAlignment = HorizontalAlignment.Left;
+        model.Margin = new Thickness(3, 2, 0, 0);
         model.MinHeight = 26;
         model.Padding = new Thickness(5, 2, 5, 2);
         model.FontSize = 11;
@@ -213,9 +201,7 @@ public partial class MainWindow
         ((TextBlock)model.Content).TextTrimming = TextTrimming.CharacterEllipsis;
         model.ToolTip = "Modelleinstellungen öffnen · " + modelName;
         AutomationProperties.SetName(model, "Modelleinstellungen öffnen");
-        footer.Children.Add(model);
-        composerArea.Children.Add(footer);
-        var editor = Field("Nachricht an den Tutor", draft, 10_000);
+        composerArea.Children.Add(model);
         composer = editor;
         editor.AcceptsReturn = true;
         editor.TextWrapping = TextWrapping.Wrap;
@@ -240,7 +226,7 @@ public partial class MainWindow
             send.IsEnabled = !string.IsNullOrWhiteSpace(draft);
             placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         };
-        BindChatKeys(editor, () => Send());
+        BindChatKeys(editor, async () => await Send(editor));
         return shell;
     }
 
@@ -280,35 +266,47 @@ public partial class MainWindow
 
     private void AppendMessage(Panel reading, Workspace item, ChatMessage message, bool compact = false)
     {
-        var bubble = new StackPanel { Margin = Space(0, compact ? 14 : 22) };
         if (message.Role is "You" or "Du")
         {
-            var question = new Border
-            {
-                Padding = new Thickness(14, 10, 14, 10), Background = Colour("AccentSurface"),
-                BorderBrush = Colour("AccentBorder"), BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12, 12, 4, 12), HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(compact ? 0 : 38,0,0,20), MaxWidth = compact ? 230 : 460, Child = Text(message.Text, compact ? 13 : 14)
-            };
-            reading.Children.Add(question);
+            reading.Children.Add(QuestionBubble(message.Text, compact));
             return;
         }
+        var bubble = AnswerPanel(message.Role, compact);
+        var answer = CreateAnswer(message.Role, compact);
+        answer.Update(message.Text, complete: true, reveal: false);
+        bubble.Children.Add(answer.View);
+        AddAnswerActions(bubble, item, message, compact);
+        reading.Children.Add(bubble);
+    }
+
+    private static readonly FontFamily ChatMessageFont = new(new Uri("pack://application:,,,/"),
+        "./Fonts/Cantarell/#Cantarell, Segoe UI Variable, Segoe UI");
+
+    private ChatAnswer CreateAnswer(string role, bool compact) =>
+        new(role, compact, ChatMessageFont, Colour("Text"), Colour("Surface"), Colour("Muted"));
+
+    private StackPanel AnswerPanel(string role, bool compact)
+    {
+        var bubble = new StackPanel { Margin = Space(0, compact ? 14 : 22) };
         var headingRow = new DockPanel { Margin = Space(0, 7) };
+        var tutorIcon = Glyph("\uE8F1", "Primary");
+        tutorIcon.Margin = new Thickness(0, 0, 7, 0);
+        headingRow.Children.Add(tutorIcon);
+        var name = Text(role, 13, "Secondary", true);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        headingRow.Children.Add(name);
+        bubble.Children.Add(headingRow);
+        return bubble;
+    }
+
+    private void AddAnswerActions(Panel bubble, Workspace item, ChatMessage message, bool compact)
+    {
         var copy = IconAction("\uE8C8", "Antwort kopieren", () =>
         {
             try { Clipboard.SetText(message.Text); Say("Antwort kopiert."); }
             catch (System.Runtime.InteropServices.ExternalException) { Say("Die Zwischenablage ist gerade nicht verfügbar.", true); }
         });
         copy.MinHeight = 28;
-        var tutorIcon = Glyph("\uE8F1", "Primary");
-        tutorIcon.Margin = new Thickness(0, 0, 7, 0);
-        headingRow.Children.Add(tutorIcon);
-        var name = Text(message.Role, 13, "Secondary", true);
-        name.VerticalAlignment = VerticalAlignment.Center;
-        headingRow.Children.Add(name);
-        bubble.Children.Add(headingRow);
-
-        bubble.Children.Add(MessageBody(message, compact));
         if (message.Sources.Count != 0)
         {
             var sources = new WrapPanel();
@@ -345,72 +343,84 @@ public partial class MainWindow
         copy.HorizontalAlignment = HorizontalAlignment.Left;
         copy.Margin = Space(5);
         bubble.Children.Add(copy);
-        reading.Children.Add(bubble);
     }
 
-    private UIElement MessageBody(ChatMessage message, bool compact)
+    private Border QuestionBubble(string text, bool compact)
     {
-        var document = new FlowDocument
+        var message = Text(text, compact ? 13 : 15);
+        message.FontFamily = ChatMessageFont;
+        return new Border
         {
-            PagePadding = new Thickness(0), Foreground = Colour("Text"), FontFamily = FontFamily,
-            FontSize = compact ? 13 : 15, LineHeight = compact ? 20 : 25
+            Padding = new Thickness(14, 10, 14, 10), Background = Colour("AccentSurface"),
+            BorderBrush = Colour("AccentBorder"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12, 12, 4, 12), HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(compact ? 0 : 38, 0, 0, 20), MaxWidth = compact ? 230 : 460,
+            Child = message
         };
-        bool code = false;
-        Paragraph? prose = null;
-        foreach (var line in message.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+    }
+
+    private async Task AnimateQuestion(Border question, string text, bool compact, Rect launch, CancellationToken cancel)
+    {
+        UpdateLayout();
+        if (!question.IsVisible || question.ActualWidth <= 0 || question.ActualHeight <= 0) return;
+        var target = question.TranslatePoint(new Point(0, 0), MessageMotionLayer);
+        var startX = launch.X - target.X;
+        var startY = launch.Y - target.Y;
+        var scale = new ScaleTransform(
+            Math.Clamp(launch.Width / question.ActualWidth, 0.85, 1.24),
+            Math.Clamp(launch.Height / question.ActualHeight, 0.70, 1.06));
+        var travel = new TranslateTransform(startX, startY);
+        var transforms = new TransformGroup();
+        transforms.Children.Add(scale);
+        transforms.Children.Add(travel);
+
+        var moving = QuestionBubble(text, compact);
+        moving.Margin = new Thickness(0);
+        moving.Width = question.ActualWidth;
+        moving.Height = question.ActualHeight;
+        moving.RenderTransform = transforms;
+        Canvas.SetLeft(moving, target.X);
+        Canvas.SetTop(moving, target.Y);
+        question.Opacity = 0;
+        MessageMotionLayer.Children.Add(moving);
+
+        try
         {
-            var tutor = message.Role == "Tutor";
-            if (tutor && line.StartsWith("```", StringComparison.Ordinal))
+            var duration = TimeSpan.FromMilliseconds(420);
+            var overshootX = -Math.Sign(startX) * Math.Min(Math.Abs(startX) * 0.08, 8);
+            var overshootY = -Math.Sign(startY) * Math.Min(Math.Abs(startY) * 0.08, 11);
+            Settle(travel, TranslateTransform.XProperty, startX, overshootX, -overshootX * 0.24, 0);
+            Settle(travel, TranslateTransform.YProperty, startY, overshootY, -overshootY * 0.24, 0);
+            Settle(scale, ScaleTransform.ScaleXProperty, scale.ScaleX, 1.045, 0.988, 1);
+            Settle(scale, ScaleTransform.ScaleYProperty, scale.ScaleY, 0.953, 1.016, 1);
+            if (Colour("Surface") is SolidColorBrush inputFill && moving.Background is SolidColorBrush bubbleFill)
             {
-                code = !code;
-                prose = null;
-                continue;
+                var fill = new SolidColorBrush(bubbleFill.Color);
+                moving.Background = fill;
+                fill.BeginAnimation(SolidColorBrush.ColorProperty,
+                    new ColorAnimation(inputFill.Color, bubbleFill.Color, TimeSpan.FromMilliseconds(280)));
             }
-            if (string.IsNullOrWhiteSpace(line) && !code)
+            await Task.Delay(duration, cancel);
+
+            void Settle(Animatable target, DependencyProperty property, double initial, double peak, double rebound, double end)
             {
-                prose = null;
-                continue;
-            }
-            bool header = tutor && Regex.IsMatch(line, "^#{1,4} ");
-            bool bullet = tutor && !code && (line.StartsWith("- ") || line.StartsWith("* "));
-            if (prose is null || header)
-            {
-                prose = new Paragraph { Margin = new Thickness(0, document.Blocks.Count == 0 ? 0 : 6, 0, 0) };
-                if (code)
-                {
-                    prose.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-                    prose.Background = Colour("Surface");
-                    prose.Padding = new Thickness(8);
-                }
-                document.Blocks.Add(prose);
-            }
-            else prose.Inlines.Add(new LineBreak());
-            if (header)
-            {
-                prose.Inlines.Add(new Bold(new Run(line[(line.IndexOf(' ') + 1)..])));
-                prose = null;
-                continue;
-            }
-            if (bullet) prose.Inlines.Add(new Run("•  "));
-            var text = bullet ? line[2..] : line;
-            if (code || !tutor) { prose.Inlines.Add(new Run(text)); continue; }
-            foreach (var span in Regex.Split(text, @"(\*\*[^*]+\*\*|`[^`]+`)"))
-            {
-                if (span.StartsWith("**", StringComparison.Ordinal) && span.EndsWith("**", StringComparison.Ordinal) && span.Length > 4)
-                    prose.Inlines.Add(new Bold(new Run(span[2..^2])));
-                else if (span.StartsWith('`') && span.EndsWith('`') && span.Length > 2)
-                    prose.Inlines.Add(new Run(span[1..^1]) { FontFamily = new FontFamily("Cascadia Mono, Consolas"), Background = Colour("Surface") });
-                else prose.Inlines.Add(new Run(span));
+                var animation = new DoubleAnimationUsingKeyFrames { Duration = duration, FillBehavior = FillBehavior.HoldEnd };
+                animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(initial, KeyTime.FromPercent(0)));
+                animation.KeyFrames.Add(new EasingDoubleKeyFrame(peak, KeyTime.FromPercent(0.68),
+                    new CubicEase { EasingMode = EasingMode.EaseOut }));
+                animation.KeyFrames.Add(new EasingDoubleKeyFrame(rebound, KeyTime.FromPercent(0.85),
+                    new QuadraticEase { EasingMode = EasingMode.EaseInOut }));
+                animation.KeyFrames.Add(new EasingDoubleKeyFrame(end, KeyTime.FromPercent(1),
+                    new QuadraticEase { EasingMode = EasingMode.EaseOut }));
+                target.BeginAnimation(property, animation);
             }
         }
-        var viewer = new RichTextBox(document)
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        finally
         {
-            IsReadOnly = true, IsDocumentEnabled = false, Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0), Padding = new Thickness(0),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
-        };
-        AutomationProperties.SetName(viewer, "Nachricht von " + (message.Role == "You" ? "Du" : message.Role));
-        return viewer;
+            MessageMotionLayer.Children.Remove(moving);
+            question.Opacity = 1;
+        }
     }
 
     private UIElement Materials(Workspace item)
@@ -639,8 +649,11 @@ public partial class MainWindow
         var privacy = SettingsGroup(sharing, "Data sent to OpenAI");
         var shareSources = SettingSwitch(privacy, "PDF source search",
             "Let the tutor search your active workspace and send relevant PDF excerpts to OpenAI.", settings.ShareSources);
-        var shareHistory = SettingSwitch(privacy, "Recent chat messages",
-            "Send recent messages with new requests so the tutor can follow the conversation.", settings.ShareHistory);
+        var contextLabel = Text("Chat history", 13, strong: true);
+        contextLabel.Margin = Space(12, 3);
+        privacy.Children.Add(contextLabel);
+        privacy.Children.Add(Text($"Every tutor request sends up to {OpenAi.HistoryLimit} earlier messages from the current chat " +
+            "to OpenAI. The notes chat uses its own history.", 12, "Secondary"));
         var actions = new DockPanel { Margin = Space(10), LastChildFill = false };
         var save = Button("Save settings", () =>
         {
@@ -668,7 +681,7 @@ public partial class MainWindow
                     UseChatGptPlan = usePlan,
                     ChatGptModel = (modelPicker.SelectedItem as ChatGptModel)?.Slug ?? settings.ChatGptModel,
                     Model = usePlan ? settings.Model : model.Text.Trim(), Budget = limit, InputPrice = inPrice, OutputPrice = outPrice,
-                    ShareSources = shareSources.IsChecked == true, ShareHistory = shareHistory.IsChecked == true
+                    ShareSources = shareSources.IsChecked == true
                 };
                 if (Save()) { Render(); Say("Settings saved."); }
                 else store.Data.Api = settings;
@@ -976,12 +989,13 @@ public partial class MainWindow
         composer.MinHeight = 45;
         composer.MaxHeight = 140;
         noteChat.Children.Add(composer);
-        void SendNote() => Send(meta: true, entered: composer.Text);
+        async void SendNote() => await Send(composer, meta: true);
         BindChatKeys(composer, SendNote);
         var send = Button("Im Notizchat senden", SendNote, "PrimaryButton");
-        send.ToolTip = ChatKeyboardHint;
+        send.ToolTip = ChatKeyboardHint + $"\nBis zu {OpenAi.HistoryLimit} frühere Nachrichten aus dem Notizchat werden an OpenAI mitgesendet.";
         noteChat.Children.Add(send);
-        return Scroll(content);
+        metaScroll = Scroll(content);
+        return metaScroll;
     }
 
     private Window Dialog(string title, UIElement content, double width = 425, Window? owner = null)
@@ -997,14 +1011,15 @@ public partial class MainWindow
         return window;
     }
 
-    private string? Prompt(string title, string label, string initial, string action, int max, Window? owner = null)
+    private string? Prompt(string title, string label, string initial, string action, int max, Window? owner = null,
+        string cancelText = "Cancel")
     {
         var content = Stack(18);
         var field = Field(label, initial, max);
         AddSetting(content, label, field);
         var window = Dialog(title, content, owner: owner);
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = Space(13) };
-        var cancel = Button("Cancel", () => window.DialogResult = false);
+        var cancel = Button(cancelText, () => window.DialogResult = false);
         cancel.IsCancel = true;
         cancel.Margin = new Thickness(0, 0, 8, 0);
         toolbar.Children.Add(cancel);
