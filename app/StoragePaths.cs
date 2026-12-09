@@ -6,41 +6,49 @@ internal static class StoragePaths
 {
     internal const string StateFile = "Workspaces.json";
     private const string LegacyStateFile = "Arbeitsbereiche.json";
+    private const string DataFolder = "NurFurDich-Data";
 
-    internal static string DocumentsDirectory
+    internal static string PrepareUserData() => PrepareUserData(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify));
+
+    private static string PrepareUserData(string documents, string local)
     {
-        get
+        var destination = Under(documents, DataFolder);
+        var fallback = Under(local, DataFolder);
+        string?[] legacyFolders = [Under(documents, "JustForYou-Data"), Under(documents, "NurFurDich-Daten"),
+            Under(local, "NurFurDich")];
+
+        // Keep using the fallback once it has been created, even if Documents becomes available again.
+        if (fallback is not null && Directory.Exists(fallback))
+            return Prepare(fallback);
+
+        if (destination is not null)
         {
-            var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments,
-                Environment.SpecialFolderOption.DoNotVerify);
-            if (string.IsNullOrWhiteSpace(documents))
-                throw new IOException("Could not find the Windows Documents folder.");
-            return Path.Combine(documents, "NurFurDich-Data");
+            try { return Prepare(destination, legacyFolders); }
+            catch (Exception error) when (fallback is not null && (error is IOException or UnauthorizedAccessException) &&
+                !File.Exists(Path.Combine(destination, StateFile)))
+            {
+                return Prepare(fallback, legacyFolders);
+            }
         }
-    }
 
-    internal static string PrepareUserData()
-    {
-        var destination = DocumentsDirectory;
-        var documents = Path.GetDirectoryName(destination)!;
-        // Recognise the folder created by the previous build.
-        var previousEnglishFolder = Path.Combine(documents, "JustForYou-Data");
-        var previousDocumentsFolder = Path.Combine(documents, "NurFurDich-Daten");
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var previousLocalFolder = string.IsNullOrWhiteSpace(local) ? null : Path.Combine(local, "NurFurDich");
-        return Prepare(destination, previousEnglishFolder, previousDocumentsFolder, previousLocalFolder);
+        return fallback is not null ? Prepare(fallback, legacyFolders) :
+            throw new IOException("Windows did not provide a Documents or Local AppData folder.");
+
+        static string? Under(string root, string name) => Path.IsPathFullyQualified(root) ? Path.Combine(root, name) : null;
     }
 
     private static string Prepare(string destination, params string?[] previousFolders)
     {
         if (Directory.Exists(destination))
-            return destination;
+            return EnsureFolders(destination);
 
         var legacyState = previousFolders.OfType<string>()
             .SelectMany(folder => new[] { Path.Combine(folder, StateFile), Path.Combine(folder, LegacyStateFile) })
             .FirstOrDefault(File.Exists);
         if (legacyState is null)
-            return Directory.CreateDirectory(destination).FullName;
+            return EnsureFolders(destination);
         var legacy = Path.GetDirectoryName(legacyState)!;
 
         // Publish the migrated directory only once all files have been copied.
@@ -65,12 +73,33 @@ internal static class StoragePaths
         return destination;
     }
 
+    private static string EnsureFolders(string root)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "PDF"));
+        return root;
+    }
+
     internal static void VerifyMigration(string testRoot)
     {
-        var fresh = Path.Combine(testRoot, "fresh");
-        _ = new StudyStore(Prepare(fresh));
+        var freshDocuments = Path.Combine(testRoot, "fresh-documents");
+        var fresh = PrepareUserData(freshDocuments, Path.Combine(testRoot, "unused-local"));
+        if (fresh != Path.Combine(freshDocuments, DataFolder))
+            throw new IOException("First launch did not use the Windows Documents path.");
         if (!Directory.Exists(Path.Combine(fresh, "PDF")))
             throw new IOException("Fresh PDF folder is missing.");
+
+        var blockedDocuments = Path.Combine(testRoot, "blocked-documents");
+        File.WriteAllText(blockedDocuments, "");
+        var fallbackLocal = Path.Combine(testRoot, "fallback-local");
+        var fallback = PrepareUserData(blockedDocuments, fallbackLocal);
+        if (fallback != Path.Combine(fallbackLocal, DataFolder) || !Directory.Exists(Path.Combine(fallback, "PDF")))
+            throw new IOException("The fallback data folder was not created.");
+        var recoveredDocuments = Path.Combine(testRoot, "recovered-documents");
+        if (PrepareUserData(recoveredDocuments, fallbackLocal) != fallback)
+            throw new IOException("Startup switched away from the fallback folder.");
+        var noDocuments = PrepareUserData("", Path.Combine(testRoot, "no-documents-local"));
+        if (!Directory.Exists(Path.Combine(noDocuments, "PDF")))
+            throw new IOException("Startup without a Documents path did not create the fallback folder.");
 
         var legacy = Path.Combine(testRoot, "legacy");
         var oldStore = new StudyStore(legacy);

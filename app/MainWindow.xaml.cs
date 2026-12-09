@@ -780,7 +780,7 @@ public partial class MainWindow : Window
 
     private void ExportWorkspace(Workspace item)
     {
-        var dialog = new SaveFileDialog { Filter = "ZIP archive (*.zip)|*.zip", FileName = "Workspace.zip", InitialDirectory = StoragePaths.DocumentsDirectory };
+        var dialog = new SaveFileDialog { Filter = "ZIP archive (*.zip)|*.zip", FileName = "Workspace.zip", InitialDirectory = Path.GetDirectoryName(store.StatePath) };
         if (dialog.ShowDialog(this) != true) return;
         try { store.Export(item, dialog.FileName); Say("Workspace exported as a ZIP file."); }
         catch (Exception error) { Say("Could not export. " + error.Message, true); }
