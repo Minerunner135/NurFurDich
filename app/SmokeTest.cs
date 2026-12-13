@@ -19,6 +19,7 @@ internal static class SmokeTest
     public static async Task Run(string sample, string report)
     {
         var root = Path.Combine(Path.GetDirectoryName(report)!, "Run-" + Guid.NewGuid().ToString("N"));
+        WorkspaceBackupTest.Verify(Path.Combine(root, "backup-roundtrip"));
         var imported = Documents.Read(sample);
         var originalPage = await MainWindow.RenderPdfPage(sample, 13);
         var preview = new PngBitmapEncoder();
@@ -89,7 +90,7 @@ internal static class SmokeTest
         window.Width = 820;
         window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "narrow.png"), width: 820);
         window.Close();
-        File.WriteAllText(report, "PASS — PDF import and rendering; mocked API, citations, budget; legacy records survive local storage and ZIP restore; WPF render.");
+        File.WriteAllText(report, "PASS — PDF import and rendering; mocked API, citations, budget; legacy records survive local storage and ZIP restore; 60/61 PDF backup round trips; WPF render.");
     }
 
     internal static async Task VerifyStudyTools(string root)

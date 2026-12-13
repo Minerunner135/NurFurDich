@@ -64,6 +64,10 @@ internal sealed class ApiSettings
 
 internal sealed class StudyStore
 {
+    private const int MaxBackupMetadataBytes = 60_000_000;
+    private const int MaxPdfBytes = 40 * 1024 * 1024;
+    // Keep the original worst-case PDF byte budget while allowing more small files.
+    private const long MaxBackupPdfBytes = 60L * MaxPdfBytes;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     internal string StatePath { get; }
     private readonly string materialsPath;
@@ -143,6 +147,11 @@ internal sealed class StudyStore
                 foreach (var material in workspace.Materials)
                     archive.CreateEntryFromFile(PdfPath(material.Id), $"PDF/{material.Id:N}.pdf");
             }
+            using (var backup = ZipFile.OpenRead(temporary))
+            {
+                BackupMetadata(backup);
+                BackupPdfs(backup, workspace);
+            }
             File.Move(temporary, destination, overwrite: true);
         }
         finally { File.Delete(temporary); }
@@ -151,14 +160,9 @@ internal sealed class StudyStore
     public Workspace Restore(string path)
     {
         using var archive = ZipFile.OpenRead(path);
-        var metadata = archive.GetEntry("Workspace.json") ?? archive.GetEntry("Arbeitsbereich.json");
-        if (metadata is null || metadata.Length > 60_000_000)
-            throw new InvalidDataException("The backup contains no readable workspace data.");
-        using var json = metadata.Open();
+        using var json = BackupMetadata(archive).Open();
         var item = JsonSerializer.Deserialize<Workspace>(json) ?? throw new InvalidDataException("The backup is empty.");
-        if (string.IsNullOrWhiteSpace(item.Name) || item.Materials.Count > 60 ||
-            item.Materials.Select(m => m.Id).Distinct().Count() != item.Materials.Count)
-            throw new InvalidDataException("The backup contains invalid materials.");
+        var pdfs = BackupPdfs(archive, item);
 
         var ids = new Dictionary<Guid, Guid>();
         var files = new List<Guid>();
@@ -166,16 +170,11 @@ internal sealed class StudyStore
         item.Id = Guid.NewGuid();
         try
         {
-            foreach (var material in item.Materials)
+            foreach (var (material, entry) in item.Materials.Zip(pdfs))
             {
-                var entry = archive.GetEntry($"PDF/{material.Id:N}.pdf");
-                if (entry is null || entry.Length is <= 0 or > 40 * 1024 * 1024)
-                    throw new InvalidDataException("The backup is missing a valid PDF.");
                 var newId = Guid.NewGuid();
                 files.Add(newId);
-                using (var source = entry.Open())
-                using (var target = File.Create(PdfPath(newId)))
-                    source.CopyTo(target);
+                CopyBackupPdf(entry, PdfPath(newId));
                 using (var restored = File.OpenRead(PdfPath(newId)))
                 {
                     if (Convert.ToHexString(SHA256.HashData(restored)) != material.Hash)
@@ -203,6 +202,51 @@ internal sealed class StudyStore
             foreach (var id in files) File.Delete(PdfPath(id));
             throw;
         }
+    }
+
+    private static ZipArchiveEntry BackupMetadata(ZipArchive archive)
+    {
+        var metadata = archive.GetEntry("Workspace.json") ?? archive.GetEntry("Arbeitsbereich.json");
+        if (metadata is null || metadata.Length > MaxBackupMetadataBytes)
+            throw new InvalidDataException("The backup contains no readable workspace data.");
+        return metadata;
+    }
+
+    private static List<ZipArchiveEntry> BackupPdfs(ZipArchive archive, Workspace workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace.Name) ||
+            workspace.Materials.Select(material => material.Id).Distinct().Count() != workspace.Materials.Count)
+            throw new InvalidDataException("The backup contains invalid materials.");
+
+        var pdfs = new List<ZipArchiveEntry>(workspace.Materials.Count);
+        var remaining = MaxBackupPdfBytes;
+        foreach (var material in workspace.Materials)
+        {
+            var entry = archive.GetEntry($"PDF/{material.Id:N}.pdf");
+            if (entry is null || entry.Length is <= 0 or > MaxPdfBytes)
+                throw new InvalidDataException("The backup is missing a valid PDF.");
+            if (entry.Length > remaining)
+                throw new InvalidDataException("The backup contains too much PDF data.");
+            remaining -= entry.Length;
+            pdfs.Add(entry);
+        }
+        return pdfs;
+    }
+
+    private static void CopyBackupPdf(ZipArchiveEntry entry, string destination)
+    {
+        using var source = entry.Open();
+        using var target = File.Create(destination);
+        Span<byte> buffer = stackalloc byte[8192];
+        for (var remaining = entry.Length; remaining > 0;)
+        {
+            var chunk = buffer[..(int)Math.Min(remaining, buffer.Length)];
+            source.ReadExactly(chunk);
+            target.Write(chunk);
+            remaining -= chunk.Length;
+        }
+        if (source.ReadByte() != -1)
+            throw new InvalidDataException("A PDF does not match its saved size.");
     }
 }
 
