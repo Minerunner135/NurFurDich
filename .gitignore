@@ -3,6 +3,10 @@
 .vs/
 /.nuget/
 /.build/
+/.agents/
+**/NurFurDich-Data/
+/release/*.msi
+/release/NurFurDich-*-win-x64.zip
 /Codex ressources
 
 /workplace/
@@ -10,3 +14,4 @@
 /release/vorschau/
 /Codex ressources/design references/
 /Codex ressources/Musterpdf - Entwicklungs-Beispiels-Lehrmittel/
+/release/NurFurDich.exe

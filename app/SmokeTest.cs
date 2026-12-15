@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -14,8 +15,97 @@ using System.Windows.Threading;
 
 namespace NurFurDich;
 
-internal static class SmokeTest
+internal static partial class SmokeTest
 {
+    internal static ModifierKeys WheelModifiers { get; set; }
+
+    internal static MainWindow TestWindow(StudyStore store, OpenAi? tutor = null)
+    {
+        string? testKey = null;
+        var isolated = new KeyStore(() => testKey, () => testKey is not null, value => testKey = value, () => testKey = null);
+        var account = new ChatGptSignIn(Path.Combine(Path.GetDirectoryName(store.StatePath)!, "test-session.dat"));
+        return new MainWindow(store, tutor, isolated, account);
+    }
+
+    internal static void VerifyBackupSafety(string testRoot)
+    {
+        VerifySaveConflicts(testRoot);
+        var root = Path.Combine(testRoot, "archive-round-trip");
+        var store = new StudyStore(root);
+        var item = new Workspace { Name = "A large course", Cover = 3, Notes = "Keep the notes" };
+        store.Data.Workspaces.Add(item);
+        store.Data.ActiveWorkspace = item.Id;
+        var pdfs = Enumerable.Range(1, 61).Select(index =>
+        {
+            var bytes = Encoding.ASCII.GetBytes($"Synthetic storage fixture {index}");
+            var material = new Material
+            {
+                Name = $"Lesson-{index}.pdf", Pages = [$"Lesson {index}"],
+                Hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+            };
+            return (material, bytes);
+        }).ToArray();
+        store.CommitImport(item, pdfs);
+        var conversation = new Conversation { Title = "Test citations" };
+        conversation.Messages.Add(new ChatMessage("Tutor", "Answer", [new(item.Materials.First().Id, 1)]));
+        item.Meta.Add(new ChatMessage("Tutor", "Second answer", [new(item.Materials.Last().Id, 1)]));
+        item.Chats.Add(conversation);
+        store.Save();
+        var zip = Path.Combine(root, "backup.zip");
+        store.Export(item, zip);
+        var previous = File.ReadAllBytes(zip);
+        var restored = store.Restore(zip);
+        Require(restored.Materials.Count == 61 && restored.Notes == item.Notes && restored.Cover == 3 &&
+            restored.Materials.First().Id != item.Materials.First().Id &&
+            restored.Chats.Single().Messages.Single().Sources.Single().MaterialId == restored.Materials.First().Id &&
+            restored.Meta.Single().Sources.Single().MaterialId == restored.Materials.Last().Id, "Backup lost notes, cover or citations.");
+        var other = new Workspace { Name = "Not active" };
+        Require(restored.Name == "A large course (restored)" && item.Name == "A large course",
+            "A restored copy is indistinguishable from the original.");
+        store.Data.Workspaces.Add(other);
+        store.DeleteWorkspace(other);
+        Require(store.Data.ActiveWorkspace == restored.Id, "Deleting an inactive workspace changed the active one.");
+        var next = store.Restore(zip);
+        Require(next.Name == "A large course (restored 2)", "Two restored copies received the same name.");
+        store.DeleteWorkspace(next);
+        store.DeleteWorkspace(restored);
+
+        var shared = new Workspace { Name = "Shared PDF", Materials = [item.Materials.First()] };
+        var goal = new StudyGoal(Guid.NewGuid(), shared.Materials[0].Id, 1, "Legacy goal");
+        shared.Goals.Add(goal);
+        shared.Evidence.Add(new Evidence(goal.Id, "Answer", 2, "Feedback", DateTimeOffset.Now));
+        store.Data.Workspaces.Add(shared);
+        store.RemoveMaterial(shared, shared.Materials[0]);
+        Require(shared.Goals.Count == 0 && shared.Evidence.Count == 0 && File.Exists(store.PdfPath(item.Materials[0].Id)),
+            "Removing a shared source kept stale records or deleted another workspace's PDF.");
+        store.DeleteWorkspace(shared);
+        var stateBefore = File.ReadAllBytes(store.StatePath);
+        var bad = Path.Combine(root, "damaged.zip");
+        File.Copy(zip, bad);
+        using (var archive = ZipFile.Open(bad, ZipArchiveMode.Update))
+        {
+            var entry = archive.GetEntry($"PDF/{item.Materials.Last().Id:N}.pdf")!;
+            using var file = entry.Open();
+            file.WriteByte(0);
+        }
+        try { store.Restore(bad); throw new InvalidOperationException("An altered archive was restored."); }
+        catch (InvalidDataException) { }
+        Require(File.ReadAllBytes(store.StatePath).SequenceEqual(stateBefore) &&
+            Directory.EnumerateFiles(Path.Combine(root, "PDF")).Count() == 61, "An unsuccessful restore leaked PDF files or changed the saved workspace.");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        try { store.Export(item, zip, stop.Token); throw new InvalidOperationException("A cancelled export ran."); }
+        catch (OperationCanceledException) { }
+        var first = item.Materials.First();
+        var hash = first.Hash;
+        first.Hash = "Incorrect checksum";
+        try { store.Export(item, zip); throw new InvalidOperationException("A mismatched PDF was exported."); }
+        catch (InvalidDataException) { }
+        first.Hash = hash;
+        Require(previous.SequenceEqual(File.ReadAllBytes(zip)) && !Directory.EnumerateFiles(root, "*.tmp").Any(),
+            "A failed export replaced the working backup or left a temporary file.");
+    }
+
     public static async Task Run(string sample, string report)
     {
         var root = Path.Combine(Path.GetDirectoryName(report)!, "Run-" + Guid.NewGuid().ToString("N"));
@@ -32,6 +122,18 @@ internal static class SmokeTest
         store.CommitImport(module, [imported]);
         Require(module.Goals.Count == 0, "The PDF import generated learning objectives.");
         var source = new SourceRef(imported.Material.Id, 13);
+        // Force the image-only path on a real, synthetic PDF page. No page image
+        // should become part of the tutor request or the persisted library.
+        bool ocr = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages() != null;
+        if (ocr)
+        {
+            var scan = new Material { Id = imported.Material.Id, Hash = imported.Material.Hash,
+                Name = "Scanned.pdf", Pages = [.. imported.Material.Pages] };
+            scan.Pages[12] = "";
+            var pages = await Task.Run(() => PdfText.Read(store, new Workspace { Materials = [scan] }, CancellationToken.None));
+            Require(pages.Any(p => p.Page == 13 && p.Text.Contains("DNS", StringComparison.OrdinalIgnoreCase)) &&
+                scan.Pages[12].Length == 0, "Local scan recognition failed or overwrote the saved page.");
+        }
         var bitmap = await MainWindow.RenderPdfPage(store.PdfPath(imported.Material.Id), 13);
         Require(bitmap.PixelWidth == 960 && bitmap.PixelHeight > 600, "Native PDF page rendering failed.");
 
@@ -42,20 +144,21 @@ internal static class SmokeTest
         using var handler = new TestEndpoint();
         using var client = new HttpClient(handler);
         var gateway = new OpenAi(store, client, () => "test-key");
-        string? streamed = null;
-        var reply = await gateway.Send("Frage zu einem lokalen Testbeleg", CancellationToken.None,
-            text => streamed = text, citationCount: () => 1);
-        Require(reply.Sources.SequenceEqual([1]), "Citation validation failed.");
-        Require(streamed == "Explained well.\nKeep going.", "Streamed text was not decoded.");
+        settings.ShareSources = true;
+        handler.Quote = "A DNS query can resolve a host name to an IP address.";
+        var reply = await gateway.Send(module, "DNS auf Seite 13?", CancellationToken.None);
+        Require(reply.Sources.SequenceEqual([source]) && !reply.UsedGeneralKnowledge, "PDF citation validation failed.");
+        Require(reply.Text == "Explained well.\nKeep going.", "Streamed text was not decoded.");
+        settings.ShareSources = false;
         Require(gateway.Used == 0.0002m, "Actual usage did not settle the reservation.");
         var spent = gateway.Used;
         settings.Budget = spent;
         try
         {
-            await gateway.Send("Check budget", CancellationToken.None);
+            await gateway.Send(module, "/general Check budget", CancellationToken.None);
             throw new InvalidDataException("The budget did not stop the API call.");
         }
-        catch (InvalidOperationException error) when (error.Message.Contains("monthly budget")) { }
+        catch (InvalidOperationException error) when (error.Message.Contains("Monatsbudget", StringComparison.Ordinal)) { }
         Require(handler.Calls == 1, "The budget check allowed a second transport call.");
 
         var legacyGoal = new StudyGoal(Guid.NewGuid(), imported.Material.Id, 13, "Previously saved objective");
@@ -79,25 +182,38 @@ internal static class SmokeTest
         demoChat.Messages.Add(new ChatMessage("You", "How do star and ring topologies differ?", []));
         demoChat.Messages.Add(new ChatMessage("Tutor", "**Star topology**\nEach device connects to a central node. If one cable fails, the other connections remain available.\n\n**Ring topology**\nThe nodes form a closed ring. The effect of a break depends on the protocol and redundancy.\n\nWhat would happen if the central switch in a star failed?", [new SourceRef(imported.Material.Id,13)]));
         demo.Chats.Add(demoChat);
-        var window = new MainWindow(reopened);
+        var window = TestWindow(reopened);
         window.Show();
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        window.VerifyLibraryControls();
+        await window.VerifyLibraryControls();
         window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "study-chat.png"));
         window.CaptureForReview("Materials", Path.Combine(Path.GetDirectoryName(report)!, "materials.png"), source, bitmap);
         window.CaptureForReview("Settings", Path.Combine(Path.GetDirectoryName(report)!, "settings.png"));
         window.Width = 820;
         window.CaptureForReview("Lernchat", Path.Combine(Path.GetDirectoryName(report)!, "narrow.png"), width: 820);
+        await window.VerifyReader(sample, Path.GetDirectoryName(report)!);
         window.Close();
-        File.WriteAllText(report, "PASS — PDF import and rendering; mocked API, citations, budget; legacy records survive local storage and ZIP restore; WPF render.");
+        File.WriteAllText(report, "PASS: PDF import, cancellation, deduplication, preview, reader, zoom and navigation. " +
+            "Missing files, relinking, local renaming and removal, draft preservation, citations and ZIP round-trip. " +
+            "Mock API, budget and legacy data compatibility. " + (ocr ? "Windows PDF OCR verified." : "Windows OCR unavailable."));
     }
 
     internal static async Task VerifyStudyTools(string root)
     {
+        var terminology = new Workspace { Materials =
+            [new Material { Name = "Definitions", Pages = ["Planning equipment", "IP-Adresse und MAC", "DNS and LAN"] },
+             new Material { Name = "Practice", Pages = ["", "A second course"] }] };
+        Require(Documents.FindSources(terminology, "Was ist IP?").Single().Source.Page == 2 &&
+            Documents.FindSources(terminology, "Was ist LAN?").Single().Source.Page == 3 &&
+            Documents.FindSources(terminology, "DNS").Single().Source.Page == 3 &&
+            Documents.FindSources(terminology, "NoSuchTopic").Count == 0 &&
+            Documents.FindSources(terminology, "Überblick").Select(hit => hit.Source.MaterialId).Distinct().Count() == 2,
+            "Local PDF search missed technical abbreviations, leaked unrelated pages or could not summarise.");
         var store = new StudyStore(Path.Combine(root, "mcp"));
         store.Data.Api.Budget = 1;
         store.Data.Api.InputPrice = 1;
         store.Data.Api.OutputPrice = 1;
+        store.Data.Api.ShareSources = true;
         var material = new Material { Name = "Practice", Pages = ["Subnetting divides a network into smaller networks."] };
         var workspace = new Workspace();
         store.Data.Workspaces.Add(workspace);
@@ -116,32 +232,31 @@ internal static class SmokeTest
         using var client = new HttpClient(handler);
         var api = new OpenAi(store, client, () => "test-key");
         var toolSignals = 0;
-        var answer = await api.Send("What is subnetting?", CancellationToken.None,
-            studyTools: tools, citationCount: () => sources.Count, onStudyTool: () => toolSignals++);
-        Require(answer.Sources.SequenceEqual([1]) && sources.Single().Source == new SourceRef(material.Id, 1),
+        await tools.Discover(CancellationToken.None);
+        var answer = await api.Send(workspace, "What is subnetting?", CancellationToken.None, onStudyTool: () => toolSignals++);
+        Require(answer.Sources.Single() == new SourceRef(material.Id, 1) && !answer.UsedGeneralKnowledge,
             "MCP lookup did not yield a valid citation.");
         Require(handler.Calls == 2 && store.Data.Charges.Count == 2, "Each request must be budgeted.");
-        Require(toolSignals == 1 && tools.WasCalled, "One MCP activity notification was expected.");
+        Require(toolSignals == 1, "One MCP activity notification was expected.");
 
         store.Data.Api.UseChatGptPlan = true;
         store.Data.Api.Budget = 0;
         store.Data.Api.ChatGptModel = "test-plan-model";
-        sources.Clear();
-        await using var planTools = StudyTools.Start(store, workspace, sources);
+        toolSignals = 0;
         using var planHandler = new ToolEndpoint(plan: true);
         using var planClient = new HttpClient(planHandler);
         var planGateway = new OpenAi(store, planClient,
             () => throw new InvalidDataException("The plan route tried to read an API key."),
             _ => Task.FromResult("test-plan-token"));
-        var planAnswer = await planGateway.Send("What is subnetting?", CancellationToken.None,
-            studyTools: planTools, citationCount: () => sources.Count,
+        var planAnswer = await planGateway.Send(workspace, "What is subnetting?", CancellationToken.None,
+            onStudyTool: () => toolSignals++,
             history: [new ChatMessage("Tutor", "We were studying networks.", [])]);
-        Require(planAnswer.Sources.SequenceEqual([1]) && planTools.WasCalled, "The plan route lost its MCP source citation.");
+        Require(planAnswer.Sources.Single() == new SourceRef(material.Id, 1) && toolSignals == 1, "The plan route lost its MCP source citation.");
         Require(planHandler.Calls == 2 && store.Data.Charges.Count == 2, "The ChatGPT plan route changed the API ledger.");
         planHandler.Refuse = true;
         try
         {
-            await planGateway.Send("Check plan limit", CancellationToken.None);
+            await planGateway.Send(workspace, "Check plan limit for subnetting", CancellationToken.None);
             throw new InvalidDataException("The plan usage limit was ignored.");
         }
         catch (InvalidOperationException error) when (error.Message.Contains("Work and Codex allowance")) { }
@@ -207,7 +322,8 @@ internal static class SmokeTest
                     result.GetProperty("output").GetString()!.Contains("smaller networks") &&
                     !result.GetProperty("output").GetString()!.Contains("Private fixture"),
                     "The local search output was not returned to the model.");
-                var reply = JsonSerializer.Serialize(new { text = "It divides a network.", sources = new[] { 1, 99 } });
+                var reply = JsonSerializer.Serialize(new { sections = new[] { new { text = "It divides a network.",
+                    general = false, evidence = new[] { new { source = 1, quote = "divides a network into smaller networks" } } } } });
                 output = [new { type = "message", content = new[] { new { type = "output_text", text = reply } } }];
             }
             var evt = JsonSerializer.Serialize(new { type = "response.completed",
@@ -226,29 +342,52 @@ internal static class SmokeTest
 
     internal static async Task VerifyChatDelivery(string root)
     {
+        await VerifyBudgetReservations(root);
+        await VerifyMemoryConflicts(root);
         var store = new StudyStore(Path.Combine(root, "chat-delivery"));
-        var workspace = new Workspace { Name = "Chat delivery test" };
+        var workspace = new Workspace { Name = "Chat delivery test", Materials = [new Material
+        {
+            Name = "Delivery.pdf", Pages = ["Meine Testfrage. Current question. Second chat. New chat. Question about notes. " +
+                "Noch einmal versuchen. Retry after a locked file. Explained well. Keep going."]
+        }] };
+        store.Data.Api.ShareSources = true;
         store.Data.Workspaces.Add(workspace);
+        store.Save();
         store.Data.Api.Budget = 1;
         store.Data.Api.InputPrice = 1;
         store.Data.Api.OutputPrice = 1;
         var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var handler = new TestEndpoint(reply.Task);
+        using var handler = new TestEndpoint(reply.Task) { Quote = "Explained well. Keep going." };
         using var client = new HttpClient(handler);
-        var window = new MainWindow(store, new OpenAi(store, client, () => "test-key"));
+        var window = TestWindow(store, new OpenAi(store, client, () => "test-key"));
+        window.ShowActivated = false;
+        window.ShowInTaskbar = false;
         window.Show();
         try
         {
             await window.VerifyChatDelivery(reply);
             await window.VerifyChatContext(workspace, handler.Inputs);
+            handler.BeforeReply = () => throw new HttpRequestException(HttpRequestError.NameResolutionError, "Offline test.");
+            await window.VerifyOfflineDraft();
+            FileStream? readLock = null;
+            handler.BeforeReply = () => readLock = File.OpenRead(store.StatePath);
+            try { await window.VerifySaveRetry(); }
+            finally { readLock?.Dispose(); }
         }
         finally { window.Close(); }
+        var reloaded = new StudyStore(Path.GetDirectoryName(store.StatePath)!);
+        Require(reloaded.Data.Workspaces.First().Chats.Last().Messages[^2].Text == "Retry after a locked file",
+            "Closing the app did not retry the pending save.");
     }
 
     private sealed class TestEndpoint(Task? replyGate = null) : HttpMessageHandler
     {
+        public Action? BeforeReply { get; set; }
+        public string? Quote { get; set; }
+        public string? OverrideReply { get; set; }
         public int Calls { get; private set; }
         public List<JsonElement> Inputs { get; } = [];
+        public string LastInstructions { get; private set; } = "";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -257,12 +396,34 @@ internal static class SmokeTest
             Require(request.Headers.Authorization?.Parameter == "test-key", "Missing credential.");
             using var sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             Inputs.Add(sent.RootElement.GetProperty("input").Clone());
+            LastInstructions = sent.RootElement.GetProperty("instructions").GetString()!;
             Require(!sent.RootElement.GetProperty("store").GetBoolean(), "Response storage must be disabled.");
             Require(sent.RootElement.GetProperty("stream").GetBoolean(), "Streaming must be enabled.");
             Require(sent.RootElement.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean(),
                 "Structured output must be strict.");
             if (replyGate is not null) await replyGate.WaitAsync(cancellationToken);
-            const string modelOutput = "{\"text\":\"Explained well.\\nKeep going.\",\"sources\":[1,9,1]}";
+            BeforeReply?.Invoke();
+            var memory = sent.RootElement.GetProperty("text").GetProperty("format").GetProperty("schema")
+                .GetProperty("properties").TryGetProperty("memory", out _);
+            var sections = new[] { new
+            {
+                text = memory ? "Richtig, das ist die Aufgabe eines Routers." : "Explained well.\nKeep going.",
+                general = Quote == null,
+                evidence = Quote == null ? Array.Empty<TutorSources.Evidence>() : [new TutorSources.Evidence(1, Quote)]
+            }};
+            var modelOutput = OverrideReply ?? (memory ? JsonSerializer.Serialize(new
+            {
+                sections,
+                memory = new { kind = "concept", summary = "Kann die Aufgabe des Routers erklären.", quote = "verbindet IP-Netze" }
+            }) : JsonSerializer.Serialize(new { sections }));
+            var support = new[] { new { source = 1, quote = "Routing mit einem Router" } };
+            var name = sent.RootElement.GetProperty("text").GetProperty("format").GetProperty("name").GetString();
+            modelOutput = name switch
+            {
+                "study_exercise" => JsonSerializer.Serialize(new { question = "Wie verbindest du zwei IP-Netze?", solution = "Mit einem Router.", evidence = support }),
+                "study_correction" => JsonSerializer.Serialize(new { score = 90, feedback = "Richtig. Ergänze noch die Netzmaske.", evidence = support }),
+                _ => modelOutput
+            };
             var result = JsonSerializer.Serialize(new
             {
                 type = "response.completed",
@@ -273,8 +434,8 @@ internal static class SmokeTest
                 }
             });
             const string deltaType = "response.output_text.delta";
-            var first = JsonSerializer.Serialize(new { type = deltaType, delta = modelOutput[..24] });
-            var second = JsonSerializer.Serialize(new { type = deltaType, delta = modelOutput[24..] });
+            var first = JsonSerializer.Serialize(new { type = deltaType, delta = modelOutput[..Math.Min(24,modelOutput.Length)] });
+            var second = JsonSerializer.Serialize(new { type = deltaType, delta = modelOutput[Math.Min(24,modelOutput.Length)..] });
             var stream = $"data: {first}\n\ndata: {second}\n\ndata: {result}\n\n";
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(stream, Encoding.UTF8, "text/event-stream") };
         }
@@ -285,6 +446,7 @@ public partial class MainWindow
 {
     internal async Task VerifyChatContext(Workspace active, IReadOnlyList<JsonElement> requests)
     {
+        var previousCalls = requests.Count;
         var longChat = new Conversation { Title = "History limit test" };
         var secondChat = new Conversation { Title = "Separate conversation" };
         var anotherWorkspace = new Workspace { Name = "Separate workspace" };
@@ -335,7 +497,7 @@ public partial class MainWindow
         menuButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         var menu = menuButton.ContextMenu;
         if (!menu.IsOpen || !menu.Items.OfType<MenuItem>().Select(item => item.Header)
-                .SequenceEqual(new[] { "Umbenennen", "Löschen" }))
+                .SequenceEqual(new[] { "Anheften", "Umbenennen", "Löschen" }))
             throw new InvalidOperationException("The chat actions did not open from the row.");
         menu.IsOpen = false;
 
@@ -344,6 +506,22 @@ public partial class MainWindow
         if (Breadcrumb.Text != "Renamed test chat" || composer?.Text != "Keep my draft" ||
             active.Chats.Last().Title != "Renamed test chat" || Reload().Chats.Last().Title != "Renamed test chat")
             throw new InvalidOperationException("Renaming did not preserve the current chat and save its title.");
+        composer.Select(2, 4);
+        SelectChat(secondChat);
+        if (!string.IsNullOrEmpty(composer?.Text))
+            throw new InvalidOperationException("An unsent draft leaked into another conversation.");
+        PutInComposer("Another local draft");
+        SelectWorkspace(anotherWorkspace);
+        if (!string.IsNullOrEmpty(composer?.Text))
+            throw new InvalidOperationException("An unsent draft leaked into another workspace.");
+        PutInComposer("Separate outside draft");
+        SelectWorkspace(active);
+        if (chat != secondChat || composer?.Text != "Another local draft")
+            throw new InvalidOperationException("The selected chat or its draft was lost on a workspace change.");
+        SelectChat(created);
+        if (composer?.Text != "Keep my draft" || composer.SelectionStart != 2 || composer.SelectionLength != 4 ||
+            File.ReadAllText(store.StatePath).Contains("Keep my draft", StringComparison.Ordinal))
+            throw new InvalidOperationException("Draft selection was lost or unsent chat text was written to disk.");
         DeleteChat(created);
         if (active.Chats.Contains(created) || Reload().Chats.Any(item => item.Title == "Renamed test chat") ||
             chat != secondChat || page != "Lernchat")
@@ -351,10 +529,31 @@ public partial class MainWindow
 
         showMeta = true;
         RenderInspector();
-        var noteSections = (StackPanel)((ScrollViewer)InspectorHost.Content).Content;
-        var noteChat = (StackPanel)noteSections.Children.OfType<Border>().Last().Child;
-        var noteEditor = noteChat.Children.OfType<TextBox>().Single();
+        TextBox NoteField(string label) => FindControls<TextBox>(InspectorHost)
+            .Single(box => AutomationProperties.GetName(box) == label);
+        var noteEditor = NoteField("Frage zu den Lernnotizen");
+        var editor = NoteField("Notes on your study material");
+        editor.Text = "A persistent study note";
+        noteEditor.Text = "A local notes question";
+        showMeta = false;
+        RenderInspector();
+        await Task.Delay(850);
+        if (Reload().Notes != "A persistent study note" || File.ReadAllText(store.StatePath).Contains("A local notes question"))
+            throw new InvalidOperationException("Notes did not auto-save independently of the private notes chat draft.");
+        showMeta = true;
+        RenderInspector();
+        noteEditor = NoteField("Frage zu den Lernnotizen");
+        if (noteEditor.Text != "A local notes question")
+            throw new InvalidOperationException("Closing the inspector lost the notes chat draft.");
         noteEditor.Text = "Question about notes";
+        // A failed reservation must leave the current note draft in place.
+        // The previous chat request must never count as a notes request.
+        var beforeCharges = store.Data.Charges.Count;
+        using (File.Open(store.StatePath + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await Send(noteEditor, meta: true);
+        if (requests.Count != previousCalls || active.Meta.Count != 1 || store.Data.Charges.Count != beforeCharges ||
+            noteEditor.Text != "Question about notes" || noteEditor.IsReadOnly)
+            throw new InvalidOperationException("A blocked notes request was submitted, billed or lost its draft.");
         await Send(noteEditor, meta: true);
         VerifyRequest([("assistant", "Notes marker"), ("user", "Question about notes")]);
 
@@ -369,11 +568,27 @@ public partial class MainWindow
 
         void VerifyRequest((string Role, string Text)[] messages)
         {
+            if (requests.Count != previousCalls + 1)
+                throw new InvalidOperationException($"Expected one fresh synthetic request for {messages.Length} messages, " +
+                    $"received {requests.Count - previousCalls}. Busy={Busy}. Status: {StatusText.Text}");
+            previousCalls = requests.Count;
             var sent = requests[^1].EnumerateArray().Select(item =>
-                (item.GetProperty("role").GetString() ?? throw new InvalidDataException("Missing message role."),
-                 item.GetProperty("content").GetString() ?? throw new InvalidDataException("Missing message text."))).ToArray();
-            if (!sent.SequenceEqual(messages))
-                throw new InvalidOperationException("The request did not contain exactly the current conversation's full context.");
+            {
+                var content = item.GetProperty("content");
+                if (content.ValueKind == JsonValueKind.Array)
+                {
+                    if (content.GetArrayLength() != 2 || !content[0].GetProperty("text").GetString()!.Contains("Explained well."))
+                        throw new InvalidDataException("Unexpected PDF context.");
+                    content = content[1].GetProperty("text");
+                }
+                return (item.GetProperty("role").GetString() ?? throw new InvalidDataException("Missing message role."),
+                    content.GetString() ?? throw new InvalidDataException("Missing message text."));
+            }).ToArray();
+            if (sent.Length != messages.Length)
+                throw new InvalidOperationException($"Expected {messages.Length} conversation messages, received {sent.Length}.");
+            for (var i = 0; i < sent.Length; i++)
+                if (sent[i] != messages[i])
+                    throw new InvalidOperationException($"Unexpected role or text at conversation index {i} of {sent.Length}.");
         }
     }
 
@@ -399,11 +614,13 @@ public partial class MainWindow
         var first = Send(editor);
         var clearedWhileSending = editor.Text.Length == 0 && draft.Length == 0 && editor.IsReadOnly &&
             !first.IsCompleted && chatTimeline?.Children.OfType<StackPanel>().Any() == true;
-        var hasAnimation = !SystemParameters.ClientAreaAnimation ||
+        var hasAnimation = !MotionEnabled ? MessageMotionLayer.Children.Count == 0 :
             MessageMotionLayer.Children.Count == 1 &&
             MessageMotionLayer.Children[0] is Border { RenderTransform: TransformGroup motion } &&
             motion.Children.All(transform => transform.HasAnimatedProperties);
-        pending?.Cancel();
+        if (sendButton is not { IsEnabled: true, Content: Symbol { Kind: SymbolKind.Stop } })
+            throw new InvalidOperationException("Sending did not switch to the inline stop control.");
+        sendButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await first;
         if (!clearedWhileSending || !hasAnimation)
             throw new InvalidOperationException("A question did not leave the composer immediately.");
@@ -436,22 +653,54 @@ public partial class MainWindow
         if (timeline.Parent is not ScrollViewer viewer ||
             chatScroll is not { } motion)
             throw new InvalidOperationException("The chat scroll viewer was not created.");
-        timeline.Children.Insert(0, new Border { Height = 1500 });
+        var pad = new Border { Height = 1500 };
+        var inner = new ScrollViewer { Height = 120, Content = pad };
+        timeline.Children.Insert(0, inner);
+        timeline.Children.Insert(1, new Border { Height = 1380 });
+        await WaitFor(() => pad.IsLoaded && viewer.IsLoaded && inner.ScrollableHeight > 100 &&
+            viewer.ScrollableHeight > 100, "The nested chat scroll surfaces did not finish loading.");
         motion.ScrollToEnd();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         var bottom = viewer.VerticalOffset;
         if (bottom < 100 || !motion.IsAtEnd)
             throw new InvalidOperationException("The chat did not start at the bottom.");
 
-        var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 120)
+        var stamp = Environment.TickCount;
+        void Packet(UIElement source, int delta, int time, ModifierKeys modifiers = ModifierKeys.None)
+        {
+            var packet = new MouseWheelEventArgs(Mouse.PrimaryDevice, time, delta)
+                { RoutedEvent = PreviewMouseWheelEvent };
+            SmokeTest.WheelModifiers = modifiers;
+            try { source.RaiseEvent(packet); }
+            finally { SmokeTest.WheelModifiers = ModifierKeys.None; }
+            if (packet.Handled != (modifiers == ModifierKeys.None && delta != 0))
+                throw new InvalidOperationException($"Incorrect wheel routing for {source.GetType().Name}, " +
+                    $"delta {delta}, modifiers {modifiers}, inner {inner.ScrollableHeight}, outer {viewer.ScrollableHeight}.");
+        }
+        Packet(pad, -120, stamp - 50, ModifierKeys.Control);
+        Packet(timeline, 120, stamp - 40, ModifierKeys.Shift);
+        Packet(pad, 0, stamp - 30);
+        if (inner.VerticalOffset != 0 || !motion.IsAtEnd)
+            throw new InvalidOperationException("A modified or empty wheel packet changed the reading position.");
+        for (int i = 0; i < 12; i++) Packet(pad, -10, stamp + i * 8);
+        await WaitFor(() => Math.Abs(inner.VerticalOffset - 18) <= 1, "Touchpad deltas did not accumulate.");
+        if (Math.Abs(viewer.VerticalOffset - bottom) > 1)
+            throw new Exception("A nested wheel gesture moved the outer page.");
+        Packet(pad, 60, stamp + 110);
+        await WaitFor(() => Math.Abs(inner.VerticalOffset - 9) <= 1, "Touchpad reversal failed.");
+        Packet(timeline, 30, stamp + 130);
+        await WaitFor(() => bottom - viewer.VerticalOffset is >= 3 and <= 6, "Small chat movement was too fast.");
+        motion.ScrollToEnd();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, stamp + 500, 120)
         {
             RoutedEvent = PreviewMouseWheelEvent
         };
         timeline.RaiseEvent(wheel);
-        if (!wheel.Handled || (SystemParameters.ClientAreaAnimation &&
+        if (!wheel.Handled || (MotionEnabled &&
             Math.Abs(viewer.VerticalOffset - bottom) > 1))
             throw new InvalidOperationException("The chat did not ease into its wheel movement.");
-        if (SystemParameters.ClientAreaAnimation && motion.IsAtEnd)
+        if (MotionEnabled && motion.IsAtEnd)
             throw new InvalidOperationException("Scrolling up did not immediately stop following replies.");
 
         await Task.Delay(650);
@@ -513,11 +762,10 @@ public partial class MainWindow
         fade.Update("Erstes zweites drit");
         if (Plain(fade).Contains("drit", StringComparison.Ordinal))
             throw new InvalidOperationException("The stream exposed a partial word.");
-        if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast &&
-            !fade.View.Document.Blocks.OfType<System.Windows.Documents.Paragraph>()
+        if (MotionEnabled != fade.View.Document.Blocks.OfType<System.Windows.Documents.Paragraph>()
                 .SelectMany(paragraph => paragraph.Inlines.OfType<System.Windows.Documents.Run>())
                 .Any(run => run.Foreground.HasAnimatedProperties))
-            throw new InvalidOperationException("New words did not fade in.");
+            throw new InvalidOperationException("Word animations did not follow motion preferences.");
 
         static string Plain(ChatAnswer answer) =>
             new System.Windows.Documents.TextRange(answer.View.Document.ContentStart, answer.View.Document.ContentEnd).Text;
@@ -578,9 +826,9 @@ public partial class MainWindow
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
 
-    internal void VerifyLibraryControls()
+    internal async Task VerifyLibraryControls()
     {
-        if (page != "Home" || LibraryWidth.Width.Value != 0)
+        if (page != "Home" || LibraryWidth.Width.Value != Library.Width || !OverviewLink.IsVisible || !Selector.GetIsSelected(OverviewLink))
             throw new InvalidOperationException("The app did not start on the workspace overview.");
         Navigate("Lernchat");
         VerifyStatusOverlay();
@@ -589,6 +837,10 @@ public partial class MainWindow
             throw new InvalidOperationException("Conversation filtering failed.");
         HistoryFilter.Clear();
         LibraryBookmark.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (MotionEnabled != LibrarySlide.HasAnimatedProperties || MotionEnabled != BookmarkSlide.HasAnimatedProperties)
+            throw new InvalidOperationException("The sidebar and bookmark did not follow animation preferences.");
+        if (MotionEnabled) await Task.Delay(330);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (Library.Visibility != Visibility.Collapsed || LibraryWidth.Width.Value != 0 ||
             LibraryBookmark.Visibility != Visibility.Visible || LibraryBookmark.IsChecked != false ||
             Grid.GetColumn(LibraryBookmark) != 1 || Grid.GetRow(LibraryBookmark) != 1)
@@ -597,9 +849,9 @@ public partial class MainWindow
         if (Library.Visibility != Visibility.Visible || LibraryBookmark.Visibility != Visibility.Visible ||
             LibraryBookmark.IsChecked != true || LibraryWidth.Width.Value <= 0)
             throw new InvalidOperationException("The sidebar did not reopen with its bookmark attached.");
-        if (Navigation.Children.Count != 2)
-            throw new InvalidOperationException("The old learning workflow is still visible.");
-        foreach (var title in new[] { "Materials", "Lernchat" })
+        if (Navigation.Children.Count != 4)
+            throw new InvalidOperationException("Unexpected workspace navigation.");
+        foreach (var title in new[] { "Lernziele", "Materials", "Study", "Lernchat" })
         {
             var button = Navigation.Children.OfType<System.Windows.Controls.Button>().Single(b =>
                 System.Windows.Automation.AutomationProperties.GetName(b) == title);
@@ -654,8 +906,7 @@ public partial class MainWindow
     internal async Task VerifySettingsPopups()
     {
         Navigate("Settings");
-        var content = (DockPanel)PageHost.Content;
-        var tabs = content.Children.OfType<TabControl>().Single();
+        var tabs = FindControls<TabControl>(PageHost).Single();
         var tutor = (ScrollViewer)((TabItem)tabs.Items[0]).Content;
         var selector = Find<ComboBox>(tutor).Single(choice =>
             System.Windows.Automation.AutomationProperties.GetName(choice) == "Tutor connection mode");
@@ -689,6 +940,13 @@ public partial class MainWindow
             }
         }
 
+        static double Contrast(Color a, Color b)
+        {
+            static double Luma(Color c) => .2126 * c.ScR + .7152 * c.ScG + .0722 * c.ScB;
+            double first = Luma(a), second = Luma(b);
+            return (Math.Max(first, second) + .05) / (Math.Min(first, second) + .05);
+        }
+
         static async Task CheckPopup(ComboBox control)
         {
             control.ApplyTemplate();
@@ -697,10 +955,10 @@ public partial class MainWindow
             try
             {
                 if (control.Template.FindName("PART_Popup", control) is not Popup { IsOpen: true, Child: Border frame } ||
-                    frame.Background is not SolidColorBrush background || background.Color.R > 64 ||
+                    frame.Background is not SolidColorBrush background ||
                     control.ItemContainerGenerator.ContainerFromIndex(0) is not ComboBoxItem item ||
-                    item.Foreground is not SolidColorBrush foreground || foreground.Color.R < 224)
-                    throw new InvalidDataException("A Settings choice popup did not display dark styling and readable items.");
+                    item.Foreground is not SolidColorBrush foreground || Contrast(background.Color, foreground.Color) < 4.5)
+                    throw new InvalidDataException("The settings popup does not have readable menu items.");
             }
             finally { control.IsDropDownOpen = false; }
         }
@@ -750,14 +1008,14 @@ public partial class MainWindow
         showMeta = false;
         CaptureForReview("Materials", Path.Combine(root, "materials.png"));
         var materials = (StackPanel)((ScrollViewer)PageHost.Content).Content;
-        var toolbar = materials.Children.OfType<DockPanel>().Single();
-        var filter = toolbar.Children.OfType<Grid>().Single().Children.OfType<TextBox>().Single();
+        var filter = FindControls<TextBox>(materials).Single(box =>
+            AutomationProperties.GetName(box) == "Filter by file name");
         var files = materials.Children.OfType<StackPanel>().Single();
         filter.Text = "unmatched";
-        if (files.Children.OfType<Button>().Any())
+        if (files.Children.OfType<Border>().Any(row => row.Tag is Material))
             throw new InvalidDataException("The filename filter did not hide non-matching PDFs.");
         filter.Clear();
-        if (!files.Children.OfType<Button>().Any())
+        if (!files.Children.OfType<Border>().Any(row => row.Tag is Material))
             throw new InvalidDataException("Clearing the filename filter did not restore the PDF list.");
     }
 
@@ -781,28 +1039,65 @@ public partial class MainWindow
             new Workspace { Name = "Linux Fundamentals" },
             new Workspace { Name = "Project Management" }
         ]);
-        CaptureForReview("Home", Path.Combine(root, "workspace-home.png"), width: 1160);
+        CaptureForReview("Home", Path.Combine(root, "overview.png"), width: 1160, height:760);
+        CaptureForReview("Home", Path.Combine(root, "overview-narrow.png"), width: 790, height:575);
+        AllWorkspaces.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (page != "Workspaces" || !Selector.GetIsSelected(AllWorkspaces))
+            throw new InvalidOperationException("Workspaces did not open the full library.");
+        CaptureForReview("Workspaces", Path.Combine(root, "workspace-home.png"), width: 1160);
         var cards = GetCards();
         var wideColumns = VerifyCards(cards);
-        CaptureForReview("Home", Path.Combine(root, "workspace-home-narrow.png"), width: 820);
+        CaptureForReview("Workspaces", Path.Combine(root, "workspace-home-narrow.png"), width: 820);
         cards = GetCards();
         if (VerifyCards(cards) >= wideColumns)
             throw new InvalidDataException("The workspace overview did not wrap on a narrow window.");
         var target = store.Data.Workspaces.Last();
-        cards.Children.OfType<Button>().Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var before = target.Cover;
+        var menu = CardButtons(cards).Last().ContextMenu;
+        if (!SystemParameters.HighContrast)
+        {
+            var chooser = menu.Items.OfType<MenuItem>().Single(entry => (string)entry.Header == "Change cover");
+            CheckDialog(root, () => chooser.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),
+                "Change cover", "Close");
+            if (target.Cover != before) throw new InvalidOperationException("Closing the cover picker changed the workspace.");
+            CheckDialog(root, () => chooser.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),
+                "Change cover", "Lighthouse", capture: "cover-picker.png");
+            if (target.Cover != 3 || new StudyStore(Path.GetDirectoryName(store.StatePath)!).Data.Workspaces.Last().Cover != target.Cover)
+                throw new InvalidOperationException("Changing a cover did not persist it.");
+        }
+        CardButtons(cards).Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         if (page != "Lernchat" || workspace != target || store.Data.ActiveWorkspace != target.Id)
             throw new InvalidDataException("The workspace card did not open its workspace.");
         PutInComposer("A draft to keep");
         HomeNav.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        GetCards().Children.OfType<Button>().Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        FindControls<Button>(PageHost).Single(b => b.Tag == target).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         if (composer?.Text != "A draft to keep")
             throw new InvalidDataException("Returning to the same workspace discarded its draft.");
 
-        WrapPanel GetCards() => ((StackPanel)((ScrollViewer)PageHost.Content).Content).Children.OfType<WrapPanel>().Single();
+        var extra = new[] { new Workspace { Name = "Mathematics", Cover = 6 },
+            new Workspace { Name = "Study skills", Cover = 7 } };
+        store.Data.Workspaces.AddRange(extra);
+        var changed = target.Cover;
+        target.Cover = before;
+        try
+        {
+            CaptureForReview("Workspaces", Path.Combine(root, "all-covers.png"), width: 1160, height: 760);
+            VerifyCards(GetCards());
+        }
+        finally
+        {
+            target.Cover = changed;
+            foreach (var item in extra) store.Data.Workspaces.Remove(item);
+        }
+
+        WrapPanel GetCards() => FindControls<WrapPanel>(PageHost).Single(p => p.Children.OfType<Grid>().Any());
+
+        IEnumerable<Button> CardButtons(WrapPanel grid) => grid.Children.OfType<Grid>()
+            .Select(tile => tile.Children.OfType<Button>().Single(button => button.Tag is Workspace));
 
         int VerifyCards(WrapPanel grid)
         {
-            var buttons = grid.Children.OfType<Button>().ToArray();
+            var buttons = CardButtons(grid).ToArray();
             if (buttons.Length != store.Data.Workspaces.Count ||
                 buttons.Any(button => button.ActualWidth < 150 || Math.Abs(button.ActualWidth - button.ActualHeight) > 1))
                 throw new InvalidDataException("The workspace overview did not render every workspace as a square card.");
@@ -810,7 +1105,7 @@ public partial class MainWindow
         }
     }
 
-    internal void CaptureForReview(string view, string output, SourceRef? reference = null, ImageSource? original = null, int width = 1000)
+    internal void CaptureForReview(string view, string output, SourceRef? reference = null, ImageSource? original = null, int width = 1000, int height = 725)
     {
         page = view;
         shownSource = reference;
@@ -819,14 +1114,13 @@ public partial class MainWindow
         if (original is not null && FindPdfImage(surface) is { } image)
             image.Source = original;
         Width = width;
-        Height = 725;
+        Height = height;
         UpdateLayout();
-        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth), (int)Math.Ceiling(surface.ActualHeight), 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(surface);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var stream = File.Create(output);
-        encoder.Save(stream);
+        ApplyLibraryLayout();
+        Inspector.BeginAnimation(OpacityProperty, null);
+        PanelSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        UpdateLayout();
+        CaptureWindow(this, output);
     }
 
     private static System.Windows.Controls.Image? FindPdfImage(DependencyObject parent)

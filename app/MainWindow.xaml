@@ -1,53 +1,67 @@
 <Window x:Class="NurFurDich.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NurFurDich"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="Nur Für Dich" Width="1160" Height="760" MinWidth="790" MinHeight="575"
+        Title="Nur Für Dich" Icon="NurFurDich.ico" Width="1160" Height="760" MinWidth="790" MinHeight="575"
         WindowStyle="None" ResizeMode="CanResize"
         Background="{DynamicResource AppBrush}" Foreground="{DynamicResource Text}"
         FontFamily="Segoe UI Variable, Segoe UI" FontSize="13"
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0"
+    <shell:WindowChrome CaptionHeight="50" ResizeBorderThickness="6" GlassFrameThickness="0"
                         CornerRadius="8" UseAeroCaptionButtons="False"/>
   </shell:WindowChrome.WindowChrome>
   <Grid x:Name="WindowFrame" Background="{DynamicResource AppBrush}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="46"/>
+      <RowDefinition Height="56"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
     <Grid.ColumnDefinitions>
-      <ColumnDefinition x:Name="LibraryWidth" Width="232"/>
+      <ColumnDefinition x:Name="LibraryWidth" Width="202"/>
       <ColumnDefinition Width="*"/>
       <ColumnDefinition Width="0" x:Name="InspectorWidth"/>
     </Grid.ColumnDefinitions>
 
-    <Border x:Name="WindowToolbar" Grid.ColumnSpan="3" Background="{DynamicResource AppBrush}"
-            BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
-      <DockPanel Margin="12,0,6,0">
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-          <Border Width="26" Height="26" Background="{DynamicResource AccentSurface}" CornerRadius="6">
-            <Path Data="M1,3 L8,1 L15,3 L15,14 L8,12 L1,14 Z M8,1 L8,12" Stroke="{DynamicResource Text}"
-                  StrokeThickness="1.5" Width="17" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-          </Border>
-          <TextBlock Text="Nur Für Dich" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" Margin="8,0,0,0"/>
-          <Border Background="{DynamicResource Border}" Width="1" Height="18" Margin="12,0"/>
-          <Button x:Name="HomeNav" Style="{StaticResource NavButton}" Click="HomeClicked" ToolTip="Workspace overview"
+    <Border Grid.RowSpan="2" Background="{DynamicResource LibraryPaper}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0"/>
+    <Border x:Name="WindowToolbar" Grid.ColumnSpan="3" Background="Transparent">
+      <DockPanel Margin="0,0,7,0">
+        <Grid x:Name="BrandSpace" Width="202" DockPanel.Dock="Left">
+          <Button x:Name="HomeNav" Style="{StaticResource NavButton}" Padding="8,5" Click="HomeClicked"
+                  VerticalAlignment="Center" HorizontalAlignment="Left" Margin="10,0,0,0" ToolTip="Overview"
                   shell:WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="Home">
             <StackPanel Orientation="Horizontal">
-              <TextBlock Text="&#xE80F;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-              <TextBlock Text="Home" VerticalAlignment="Center"/>
+              <local:BookMark Width="25" Height="25"/>
+              <TextBlock x:Name="BrandName" Text="Nur Für Dich" FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource Text}"
+                         VerticalAlignment="Center" Margin="9,0,0,0"/>
+              <Border Margin="6,0,0,0" Padding="4,1" VerticalAlignment="Center" CornerRadius="4"
+                      BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                      Visibility="{Binding ElementName=BrandName, Path=Visibility}">
+                <TextBlock Text="Alpha 1" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Secondary}"/>
+              </Border>
             </StackPanel>
           </Button>
-        </StackPanel>
+        </Grid>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" x:Name="HeaderActions"/>
-          <Button Content="&#xE721;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IconButton}" Click="SearchClicked"
-                  ToolTip="Quick search · Ctrl+K" AutomationProperties.Name="Quick search" Margin="5,0,0,0"/>
-          <Button x:Name="SettingsNav" Content="&#xE713;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IconButton}"
-                  Click="SettingsClicked" ToolTip="Settings" AutomationProperties.Name="Settings" Margin="3,0,0,0"/>
-          <Border Width="1" Height="16" Margin="8,0" Background="{DynamicResource Line}"/>
+          <Button x:Name="QuickSearchNav" Style="{StaticResource NavButton}" Click="SearchClicked"
+                  Width="228" Padding="10,4,7,4" ToolTip="Quick search · Ctrl+K" AutomationProperties.Name="Quick search"
+                  Background="{DynamicResource Surface}" BorderBrush="{DynamicResource TileEdge}">
+            <DockPanel>
+              <local:Symbol Kind="Search" Width="15" Height="15" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+              <Border x:Name="SearchCaption" DockPanel.Dock="Right" Background="{DynamicResource Sidebar}" CornerRadius="4"
+                      Padding="5,1" VerticalAlignment="Center" Margin="6,0,0,0">
+                <TextBlock Text="Ctrl K" Foreground="{DynamicResource Secondary}" FontSize="11"/>
+              </Border>
+              <TextBlock x:Name="GlobalSearchCaption" Text="Search…" Foreground="{DynamicResource Muted}" Margin="8,0,2,0"
+                         VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+            </DockPanel>
+          </Button>
+          <Button x:Name="SettingsNav" Style="{StaticResource IconButton}" Click="SettingsClicked"
+                  ToolTip="Settings" AutomationProperties.Name="Settings" Margin="7,0,0,0">
+            <local:Symbol Kind="Settings" Foreground="{DynamicResource Text}"/>
+          </Button>
+          <Border Width="1" Height="17" Margin="9,0,6,0" Background="{DynamicResource Border}"/>
           <Button x:Name="MinimizeWindowButton" Style="{StaticResource CaptionButton}" Content="&#xE921;"
                   Click="MinimizeWindow" AutomationProperties.Name="Minimize window" ToolTip="Minimize"/>
           <Button x:Name="ResizeWindowButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
@@ -55,64 +69,152 @@
           <Button Style="{StaticResource CloseCaptionButton}" Content="&#xE8BB;" Click="CloseWindow"
                   AutomationProperties.Name="Close window" ToolTip="Close"/>
         </StackPanel>
-        <StackPanel VerticalAlignment="Center" Margin="13,0,12,0">
-          <TextBlock x:Name="Breadcrumb" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="14" FontWeight="SemiBold"/>
-          <TextBlock x:Name="ContextLine" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="11" Foreground="{DynamicResource Muted}"/>
-        </StackPanel>
+        <Button x:Name="BackNav" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Click="BackClicked"
+                Margin="14,0,0,0" Visibility="Collapsed" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                AutomationProperties.Name="Back" ToolTip="Back · Esc">
+          <local:Symbol Kind="Left" Foreground="{DynamicResource Secondary}"/>
+        </Button>
+        <DockPanel x:Name="CrumbTrail" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="22,0,18,0">
+          <local:Symbol Kind="Panel" Width="16" Height="16" Foreground="{DynamicResource Secondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <Button x:Name="CrumbRoot" DockPanel.Dock="Left" Style="{StaticResource NavButton}" Click="ShowWorkspaces"
+                  shell:WindowChrome.IsHitTestVisibleInChrome="True" Padding="6,2" AutomationProperties.Name="All workspaces">
+            <TextBlock Text="Workspaces" FontSize="12" Foreground="{DynamicResource Muted}"/>
+          </Button>
+          <TextBlock x:Name="CrumbDivider" Text="/" Foreground="{DynamicResource StrongBorder}" Margin="4,0,10,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="PathPage" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Text}"/>
+          <TextBlock x:Name="PageDivider" DockPanel.Dock="Right" Text="/" Foreground="{DynamicResource StrongBorder}"
+                     VerticalAlignment="Center" Margin="10,0,10,0"/>
+          <TextBlock x:Name="ContextLine" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="NoWrap"
+                     TextTrimming="CharacterEllipsis" FontSize="12"/>
+        </DockPanel>
       </DockPanel>
     </Border>
 
-    <Border Grid.Row="1" x:Name="Library" Padding="11,8"
-            Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+    <Border Grid.Row="1" Grid.ColumnSpan="2" x:Name="Library" Panel.ZIndex="1" HorizontalAlignment="Left"
+            Width="202" Background="{DynamicResource LibraryPaper}" BorderBrush="{DynamicResource Line}"
+            BorderThickness="0,0,1,0" Padding="11,4,11,12">
+      <Border.RenderTransform>
+        <TranslateTransform x:Name="LibrarySlide"/>
+      </Border.RenderTransform>
       <DockPanel>
-        <StackPanel DockPanel.Dock="Top">
-          <TextBlock x:Name="WorkspaceLabel" FontSize="15" FontWeight="SemiBold" TextWrapping="NoWrap"
-                     TextTrimming="CharacterEllipsis" Margin="9,5,5,8"/>
-          <StackPanel x:Name="Navigation" Margin="0,0,0,6"/>
-          <Border Height="1" Background="{DynamicResource Line}" Margin="4,2,4,10"/>
-          <DockPanel x:Name="ChatTools" Margin="0,0,0,2">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-              <Button x:Name="HistorySearchToggle" Content="&#xE721;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IconButton}"
-                      Click="HistorySearchClicked" ToolTip="Chatverlauf durchsuchen" AutomationProperties.Name="Chatverlauf durchsuchen"/>
-              <Button x:Name="NewChatButton" Content="&#xE710;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IconButton}"
-                      Click="NewChatClicked" ToolTip="Neuer Chat · Ctrl+N" AutomationProperties.Name="Neuer Chat"/>
+        <StackPanel DockPanel.Dock="Bottom">
+          <Button x:Name="SettingsLink" Style="{StaticResource NavigationItem}" Click="SettingsClicked" AutomationProperties.Name="Settings">
+            <StackPanel Orientation="Horizontal">
+              <local:Symbol Kind="Settings" Width="17" Height="17" Foreground="{DynamicResource Secondary}" VerticalAlignment="Center"/>
+              <TextBlock Text="Settings" Foreground="{DynamicResource Secondary}" Margin="11,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
-            <TextBlock Text="Chats" Foreground="{DynamicResource Muted}" Margin="9,0,0,0" FontSize="12" VerticalAlignment="Center"/>
+          </Button>
+          <Border x:Name="SwitchRule" Height="1" Background="{DynamicResource Border}" Margin="5,10,5,9"/>
+          <Button x:Name="WorkspaceSwitch" Style="{StaticResource NavButton}" Padding="6,6" Click="ShowWorkspaces"
+                  AutomationProperties.Name="Switch workspace" ToolTip="Switch workspace">
+            <DockPanel>
+              <ContentControl x:Name="WorkspaceThumbnail" Width="30" Height="30" Margin="0,0,9,0" VerticalAlignment="Center"
+                              IsHitTestVisible="False" Focusable="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+              <local:Symbol DockPanel.Dock="Right" Kind="Swap" Width="15" Height="15" Foreground="{DynamicResource Muted}"
+                            VerticalAlignment="Center" Margin="6,0,0,0"/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="WorkspaceLabel" FontSize="13" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="Current workspace" Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DockPanel>
+          </Button>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Top">
+          <Button x:Name="OverviewLink" Style="{StaticResource NavigationItem}" Click="HomeClicked" AutomationProperties.Name="Overview">
+            <StackPanel Orientation="Horizontal">
+              <local:Symbol Kind="Home" Width="17" Height="17" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+              <TextBlock Text="Overview" Margin="11,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+          <Button x:Name="AllWorkspaces" Style="{StaticResource NavigationItem}" Click="ShowWorkspaces" AutomationProperties.Name="Workspaces">
+            <StackPanel Orientation="Horizontal">
+              <local:Symbol Kind="Grid" Width="17" Height="17" Foreground="{DynamicResource Secondary}" VerticalAlignment="Center"/>
+              <TextBlock Text="Workspaces" Margin="11,0,0,0" Foreground="{DynamicResource Secondary}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+          <StackPanel x:Name="Navigation"/>
+          <Border x:Name="HistoryRule" Height="1" Background="{DynamicResource Border}" Margin="9,17,9,12"/>
+          <DockPanel x:Name="ChatTools" Margin="0,0,0,4">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <Button x:Name="HistorySearchToggle" Style="{StaticResource IconButton}"
+                      Click="HistorySearchClicked" ToolTip="Chatverlauf durchsuchen" AutomationProperties.Name="Chatverlauf durchsuchen">
+                <local:Symbol Kind="Search" Foreground="{DynamicResource Secondary}"/>
+              </Button>
+              <Button x:Name="NewChatButton" Style="{StaticResource IconButton}"
+                      Click="NewChatClicked" ToolTip="Neuer Chat · Ctrl+N" AutomationProperties.Name="Neuer Chat">
+                <local:Symbol Kind="Add" Foreground="{DynamicResource Secondary}"/>
+              </Button>
+            </StackPanel>
+            <TextBlock Text="Chats" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="9,0,0,0" FontSize="12" VerticalAlignment="Center"/>
           </DockPanel>
-          <Grid x:Name="HistorySearch" Margin="4,0,4,7" Visibility="Collapsed">
-            <TextBox x:Name="HistoryFilter" Padding="8,6" AutomationProperties.Name="Chats durchsuchen"
-                     TextChanged="FilterChanged" PreviewKeyDown="HistoryFilterKeyDown"/>
-            <TextBlock x:Name="FilterHint" Text="Chats durchsuchen" Foreground="{DynamicResource Muted}"
-                       VerticalAlignment="Center" IsHitTestVisible="False" Margin="9,0" FontSize="12"/>
+          <Grid x:Name="HistorySearchHost">
+            <Grid x:Name="HistorySearch" Margin="4,0,4,7" Visibility="Collapsed">
+              <TextBox x:Name="HistoryFilter" Padding="8,6" AutomationProperties.Name="Chats durchsuchen"
+                       TextChanged="FilterChanged" PreviewKeyDown="HistoryFilterKeyDown"/>
+              <TextBlock x:Name="FilterHint" Text="Chats durchsuchen" Foreground="{DynamicResource Muted}"
+                         VerticalAlignment="Center" IsHitTestVisible="False" Margin="9,0" FontSize="12"/>
+            </Grid>
           </Grid>
         </StackPanel>
-        <ScrollViewer x:Name="HistoryScroll">
-          <StackPanel>
-            <StackPanel x:Name="ChatList"/>
-            <TextBlock x:Name="EmptyHistory" Foreground="{DynamicResource Muted}" Margin="8,4" FontSize="12"/>
-          </StackPanel>
-        </ScrollViewer>
+        <Grid>
+          <ScrollViewer x:Name="BlockScroll" Visibility="Collapsed">
+            <StackPanel x:Name="BlockNavigation"/>
+          </ScrollViewer>
+          <ScrollViewer x:Name="HistoryScroll">
+            <StackPanel>
+              <StackPanel x:Name="ChatList"/>
+              <TextBlock x:Name="EmptyHistory" Foreground="{DynamicResource Muted}" Margin="8,4" FontSize="12"/>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
       </DockPanel>
     </Border>
 
     <ToggleButton x:Name="LibraryBookmark" Grid.Column="1" Grid.Row="1" Panel.ZIndex="2" Style="{StaticResource SidebarBookmark}"
-                  Click="ToggleLibrary" Margin="0,14,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                  Click="ToggleLibrary" Margin="0,15,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
                   Visibility="Collapsed" AutomationProperties.Name="Sidebar">
       <ToggleButton.RenderTransform>
         <TranslateTransform x:Name="BookmarkSlide"/>
       </ToggleButton.RenderTransform>
     </ToggleButton>
 
-    <ContentControl Grid.Column="1" Grid.Row="1" x:Name="PageHost" Background="{DynamicResource Main}"
-                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    <Grid x:Name="WorkspaceSurface" Grid.Row="1" Grid.Column="1" Margin="22,4,19,19">
+      <Grid.RenderTransform>
+        <TranslateTransform x:Name="PageSlide"/>
+      </Grid.RenderTransform>
+      <Border x:Name="SurfaceShade" Style="{StaticResource PaperShade}"/>
+      <Border x:Name="PageBorder" Style="{StaticResource Paper}">
+        <DockPanel>
+          <Border x:Name="ChatTop" DockPanel.Dock="Top" Height="55" Padding="22,0,14,0"
+                  BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" x:Name="HeaderActions" Orientation="Horizontal" VerticalAlignment="Center"/>
+              <TextBlock x:Name="Breadcrumb" VerticalAlignment="Center" Margin="0,0,9,0"
+                         TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="15" FontWeight="SemiBold"/>
+            </DockPanel>
+          </Border>
+          <ContentControl x:Name="PageHost" Background="Transparent" HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch" ClipToBounds="True"/>
+        </DockPanel>
+      </Border>
+      <Button x:Name="LatestButton" Panel.ZIndex="2" HorizontalAlignment="Center"
+              VerticalAlignment="Bottom" Margin="0,0,0,94" Style="{StaticResource ToolbarIcon}" Visibility="Collapsed"
+              ToolTip="Zur neuesten Nachricht" AutomationProperties.Name="Zur neuesten Nachricht" Click="JumpToLatest">
+        <local:Symbol Kind="Down" Foreground="{DynamicResource Text}"/>
+      </Button>
+    </Grid>
 
-    <Border Grid.Column="2" Grid.Row="1" Background="{DynamicResource Sidebar}"
-            BorderBrush="{DynamicResource Border}" BorderThickness="1,0,0,0" x:Name="Inspector">
+    <Border Grid.Column="2" Grid.Row="1" Style="{StaticResource Paper}" Margin="0,4,18,19" x:Name="Inspector">
+      <Border.RenderTransform>
+        <TranslateTransform x:Name="PanelSlide"/>
+      </Border.RenderTransform>
       <DockPanel>
         <Border DockPanel.Dock="Top" Height="46" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,0">
           <DockPanel>
-            <Button DockPanel.Dock="Right" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" ToolTip="Close side panel"
-                    AutomationProperties.Name="Close side panel" Style="{StaticResource IconButton}" VerticalAlignment="Center" Click="CloseInspectorClicked"/>
+            <Button DockPanel.Dock="Right" ToolTip="Close side panel"
+                    AutomationProperties.Name="Close side panel" Style="{StaticResource IconButton}" VerticalAlignment="Center" Click="CloseInspectorClicked">
+                <local:Symbol Kind="Close" Foreground="{DynamicResource Secondary}"/>
+              </Button>
             <TextBlock x:Name="InspectorTitle" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </DockPanel>
         </Border>
@@ -120,9 +222,17 @@
       </DockPanel>
     </Border>
 
+    <Border x:Name="DropOverlay" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Panel.ZIndex="7"
+            Margin="12" CornerRadius="16" BorderThickness="2" BorderBrush="{DynamicResource Primary}"
+            IsHitTestVisible="False" Background="{DynamicResource Overlay}" Visibility="Collapsed">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+        <local:Symbol Kind="Import" Width="40" Height="40" Foreground="{DynamicResource Primary}"/>
+        <TextBlock x:Name="DropTitle" FontWeight="SemiBold" FontSize="20" TextAlignment="Center" Margin="20,14"/>
+      </StackPanel>
+    </Border>
     <Canvas Grid.Row="1" Grid.ColumnSpan="3" Panel.ZIndex="8" IsHitTestVisible="False" ClipToBounds="True">
       <TextBlock x:Name="StatusText" Canvas.Right="16" Canvas.Bottom="4" MaxWidth="620"
-                 FontSize="11" TextAlignment="Right" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                 FontSize="12" TextAlignment="Right" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
     </Canvas>
     <Canvas x:Name="MessageMotionLayer" Grid.RowSpan="2" Grid.ColumnSpan="3" Panel.ZIndex="10"
             IsHitTestVisible="False" ClipToBounds="True"/>

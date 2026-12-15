@@ -1,2 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Local authoring tools and reference files have no role in source archives.
+/.agents export-ignore
+/.agents/** export-ignore
+/workplace export-ignore
+/workplace/** export-ignore
+/REFERENCES export-ignore
+/REFERENCES/** export-ignore

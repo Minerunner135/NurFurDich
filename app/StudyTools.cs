@@ -12,7 +12,6 @@ internal sealed class StudyTools : IAsyncDisposable
     private readonly Workspace workspace;
     private readonly List<(SourceRef Source, string Name, string Excerpt)> sources;
     private int nextId;
-    internal bool WasCalled { get; private set; }
     internal int ServerProcessId => server.Id;
 
     private StudyTools(Process server, Workspace workspace,
@@ -52,7 +51,7 @@ internal sealed class StudyTools : IAsyncDisposable
         return new StudyTools(process, workspace, sources);
     }
 
-    internal async Task<object> Discover(CancellationToken cancel)
+    internal async Task Discover(CancellationToken cancel)
     {
         var initialized = await Request("initialize", new
         {
@@ -67,11 +66,8 @@ internal sealed class StudyTools : IAsyncDisposable
         var listed = await Request("tools/list", new { }, cancel);
         var tool = listed.GetProperty("tools").EnumerateArray().Single(entry =>
             entry.GetProperty("name").GetString() == StudyMcpServer.Search);
-        return new
-        {
-            type = "function", name = tool.GetProperty("name"), description = tool.GetProperty("description"),
-            parameters = tool.GetProperty("inputSchema"), strict = true
-        };
+        if (!tool.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("query", out _))
+            throw new InvalidDataException("The local PDF search tool is missing its query parameter.");
     }
 
     internal async Task<string> Call(string name, string arguments, CancellationToken cancel)
@@ -85,7 +81,6 @@ internal sealed class StudyTools : IAsyncDisposable
 
         using (parsed)
         {
-            WasCalled = true;
             var result = await Request("tools/call", new { name, arguments = parsed.RootElement }, cancel);
             if (result.TryGetProperty("isError", out var error) && error.GetBoolean())
                 return result.GetProperty("content")[0].GetProperty("text").GetString()!;
@@ -98,7 +93,10 @@ internal sealed class StudyTools : IAsyncDisposable
                 if (material is null || reference.Page < 1 || reference.Page > material.Pages.Count)
                     throw new InvalidDataException("The MCP server returned a page outside the active workspace.");
                 var excerpt = match.GetProperty("excerpt").GetString() ?? "";
-                var index = sources.FindIndex(entry => entry.Source == reference);
+                if (!material.IsPdf || string.IsNullOrWhiteSpace(excerpt) ||
+                    !material.Pages[reference.Page-1].Contains(excerpt, StringComparison.Ordinal))
+                    throw new InvalidDataException("The excerpt does not match the active PDF.");
+                var index = sources.FindIndex(entry => entry.Source == reference && entry.Excerpt == excerpt);
                 if (index < 0)
                 {
                     index = sources.Count;
@@ -164,6 +162,19 @@ internal static class StudyMcpServer
     internal const string Search = "search_study_sources";
     internal static readonly Encoding Utf8 = new UTF8Encoding(false);
 
+    // The bundled stdio server and the model share one tool contract. Start the
+    // server only if the model needs an additional search after the local pass.
+    private const string Description = "Search the active workspace's PDFs if the supplied excerpts are insufficient.";
+    private static readonly object QuerySchema = new
+    {
+        type = "object", additionalProperties = false, required = new[] { "query" },
+        properties = new { query = new { type = "string", description = "Specific terms including acronyms. Use 'overview' only for a general summary." } }
+    };
+    internal static readonly object Function = new
+    {
+        type = "function", name = Search, description = Description, parameters = QuerySchema, strict = true
+    };
+
     internal static async Task Run(string statePath, Guid workspaceId)
     {
         using var input = new StreamReader(Console.OpenStandardInput(), Utf8);
@@ -171,6 +182,7 @@ internal static class StudyMcpServer
         var data = JsonSerializer.Deserialize<StudyData>(await File.ReadAllTextAsync(statePath));
         var workspace = data?.Workspaces.SingleOrDefault(item => item.Id == workspaceId)
             ?? throw new InvalidDataException("The active workspace is unavailable on disk.");
+        workspace.Materials.RemoveAll(m => !m.IsPdf);
         bool initialized = false, ready = false;
 
         while (await input.ReadLineAsync() is { } line)
@@ -215,15 +227,7 @@ internal static class StudyMcpServer
                         result = new { };
                         break;
                     case "tools/list" when ready:
-                        result = new { tools = new[] { new
-                        {
-                            name = Search, description = "Look up PDF excerpts in the active study workspace.",
-                            inputSchema = new
-                            {
-                                type = "object", additionalProperties = false, required = new[] { "query" },
-                                properties = new { query = new { type = "string", description = "A short topic or search phrase." } }
-                            }
-                        } } };
+                        result = new { tools = new[] { new { name = Search, description = Description, inputSchema = QuerySchema } } };
                         break;
                     case "tools/call" when ready:
                         result = CallTool(workspace, request.GetProperty("params"));

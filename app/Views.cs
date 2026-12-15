@@ -1,236 +1,263 @@
 using System.Globalization;
-using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Imaging;
-using Windows.Storage;
-using Windows.Storage.Streams;
 
 namespace NurFurDich;
 
 public partial class MainWindow
 {
-    private const string ChatKeyboardHint = "Enter: senden · Ctrl+Enter: Zeilenumbruch";
-    private Button? homeFocus;
+    private string ChatKeyboardHint => T("Enter: senden · Ctrl+Enter: Zeilenumbruch");
 
     private StackPanel Stack(double margin = 0) => new() { Margin = new Thickness(margin) };
     private ScrollViewer Scroll(UIElement content) => new() { Content = content };
     private StackPanel Column(string title, string detail)
     {
         var column = new StackPanel { Margin = new Thickness(32, 30, 32, 32), MaxWidth = 760 };
-        var heading = Text(title, 25, strong: true);
+        var heading = Text(title, 27, strong: true);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         column.Children.Add(heading);
         if (!string.IsNullOrEmpty(detail))
         {
-            var subtitle = Text(detail, 14, "Secondary");
+            var subtitle = Text(detail, 14, "Muted");
             subtitle.Margin = Space(6, 20);
             column.Children.Add(subtitle);
         }
         return column;
     }
 
-    private UIElement WorkspaceHome()
-    {
-        homeFocus = null;
-        var content = new StackPanel { Margin = new Thickness(30, 27, 16, 22), MaxWidth = 1320 };
-        var header = new DockPanel { Margin = new Thickness(0, 0, 14, 19) };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var create = Button("Create workspace", CreateWorkspace, "PrimaryButton");
-        var restore = Button("Restore from ZIP", RestoreWorkspace);
-        restore.MinHeight = 36;
-        restore.Margin = new Thickness(0, 0, 8, 0);
-        actions.Children.Add(restore);
-        actions.Children.Add(create);
-        DockPanel.SetDock(actions, Dock.Right);
-        header.Children.Add(actions);
-        var title = Text("Workspaces", 30, strong: true);
-        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        header.Children.Add(title);
-        content.Children.Add(header);
-
-        if (store.Data.Workspaces.Count == 0)
-        {
-            homeFocus = create;
-            var empty = Stack(20);
-            empty.Children.Add(Text("No workspaces yet", 19, strong: true));
-            var hint = Text("Create a workspace to keep a course’s PDFs, notes and conversations together.", 14, "Secondary");
-            hint.Margin = Space(5);
-            empty.Children.Add(hint);
-            content.Children.Add(new Border
-            {
-                Background = Colour("Sidebar"), BorderBrush = Colour("Line"), BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 14, 0), Child = empty
-            });
-            return Scroll(content);
-        }
-
-        var cards = new WrapPanel { ItemWidth = 218, ItemHeight = 218 };
-        KeyboardNavigation.SetDirectionalNavigation(cards, KeyboardNavigationMode.Contained);
-        cards.SizeChanged += (_, args) =>
-        {
-            double width = args.NewSize.Width;
-            if (width <= 0) return;
-            int columns = Math.Clamp((int)(width / 235), 1, 5);
-            double edge = Math.Min(270, Math.Floor(width / columns));
-            if (cards.ItemWidth == edge) return;
-            cards.ItemWidth = cards.ItemHeight = edge;
-        };
-        foreach (var item in store.Data.Workspaces)
-        {
-            var card = WorkspaceCard(item);
-            cards.Children.Add(card);
-            if (homeFocus is null || item == workspace) homeFocus = card;
-        }
-        content.Children.Add(cards);
-        return Scroll(content);
-    }
-
-    private Button WorkspaceCard(Workspace item)
-    {
-        var button = Button(item.Name, () => SelectWorkspace(item), "WorkspaceCard");
-        button.ToolTip = item.Name;
-        AutomationProperties.SetName(button, item.Name);
-        var pdfCount = item.Materials.Count;
-        var chatCount = item.Chats.Count;
-        var counts = $"{pdfCount} {(pdfCount == 1 ? "PDF" : "PDFs")} · {chatCount} {(chatCount == 1 ? "chat" : "chats")}";
-        AutomationProperties.SetHelpText(button, counts);
-
-        var tile = new DockPanel();
-        var icon = Glyph("\uE8B7", "Muted", 20);
-        icon.Margin = new Thickness(16, 16, 16, 0);
-        DockPanel.SetDock(icon, Dock.Top);
-        tile.Children.Add(icon);
-
-        var labels = Stack(15);
-        labels.VerticalAlignment = VerticalAlignment.Bottom;
-        var title = Text(item.Name, 17, strong: true);
-        title.LineHeight = 23;
-        title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        labels.Children.Add(title);
-        var metadata = Text(counts, 12, "Secondary");
-        metadata.Margin = Space(5);
-        labels.Children.Add(metadata);
-        tile.Children.Add(labels);
-        button.Content = tile;
-        return button;
-    }
-
     private UIElement Chat(Workspace item)
     {
+        var state = Session(item).For(chat);
         var shell = new Grid();
         shell.RowDefinitions.Add(new RowDefinition());
         shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var reading = new StackPanel { Margin = new Thickness(28, 28, 28, 12), MaxWidth = 700 };
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var reading = new StackPanel { Margin = new Thickness(34, 29, 34, 17), MaxWidth = 710 };
         var timeline = Scroll(reading);
-        var scrollMotion = new ChatScrollMotion(timeline);
+        var scrollMotion = ChatScrollMotion.For(timeline);
         chatTimeline = reading;
         chatScroll = scrollMotion;
         shell.Children.Add(timeline);
         if (chat is null || chat.Messages.Count == 0)
         {
-            var welcome = new StackPanel { Margin = new Thickness(30), MaxWidth = 580 };
-            welcome.VerticalAlignment = VerticalAlignment.Center;
-            welcome.Children.Add(Text("Neuer Lernchat", 24, strong: true));
-            var starters = new WrapPanel { Margin = Space(12) };
-            if (item.Materials.Count == 0)
-                starters.Children.Add(Button("PDF hinzufügen", () => Import(item), "PrimaryButton"));
-            else
-            {
-                foreach (var (label, prompt) in new[]
-                {
-                    ("Unterlagen zusammenfassen", "Fasse die wichtigsten Punkte aus meinen Unterlagen zusammen."),
-                    ("Mit Fragen üben", "Frag mich zu meinen Unterlagen ab. Stell jeweils eine Frage und warte auf meine Antwort.")
-                })
-                {
-                    var starter = Button(label, () => PutInComposer(prompt));
-                    starter.Margin = new Thickness(0, 0, 6, 6);
-                    starters.Children.Add(starter);
-                }
-            }
-            welcome.Children.Add(starters);
+            var welcome = ChatWelcome(item, timeline);
             shell.Children.Add(welcome);
-            reading.LayoutUpdated += (_, _) => welcome.Visibility =
-                reading.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            chatWelcome = welcome;
+            rememberPosition = () =>
+            {
+                if (timeline.IsLoaded && reading.Children.Count > 0)
+                    state.Remember(scrollMotion.IsAtEnd, timeline.VerticalOffset, 0, null);
+            };
         }
         else
         {
-            foreach (var message in chat.Messages)
-                AppendMessage(reading, item, message);
-            timeline.Loaded += (_, _) => scrollMotion.ScrollToEnd();
+            AttachHistory(item, chat, state, reading, timeline, scrollMotion);
         }
 
-        var composerArea = new StackPanel { MaxWidth = 700, Margin = new Thickness(24, 8, 24, 10) };
-        Grid.SetRow(composerArea, 1);
-        shell.Children.Add(composerArea);
+        timeline.ScrollChanged += (_, args) =>
+        {
+            if (args.OriginalSource != timeline || chatScroll != scrollMotion) return;
+            LatestButton.Visibility = revealLatest is not null || timeline.ScrollableHeight - timeline.VerticalOffset > 90
+                ? Visibility.Visible : Visibility.Collapsed;
+        };
+
         var inputRow = new DockPanel();
-        var frame = new Border { Style = StyleFor("ComposerFrame"), Child = inputRow };
-        composerArea.Children.Add(frame);
-        var inputArea = new Grid();
-        var editor = Field("Nachricht an den Tutor", draft, 10_000);
-        var attach = IconAction("\uE723", "PDF anhängen", () => Import(item));
+        var frame = new Border
+        {
+            Style = StyleFor("ComposerFrame"), Child = inputRow, MaxWidth = 754,
+            Margin = new Thickness(24, 7, 24, 21)
+        };
+        Grid.SetRow(frame, 2);
+        shell.Children.Add(frame);
+        var inputArea = new Grid { Margin = new Thickness(5, 0, 3, 0) };
+        var editor = Field(T("Nachricht an den Tutor"), maxLength: 10_000);
+        state.Bind(editor);
+        var attach = IconAction(SymbolKind.Attach, T("Datei oder Bild hinzufügen"), null);
+        attach.ToolTip = T("Unterlagen importieren oder ein Bild mitsenden");
+        ConfigureAttachment(item, state, attach, editor, shell);
         attach.VerticalAlignment = VerticalAlignment.Bottom;
+        attach.Margin = new Thickness(0, 0, 0, 3);
         inputRow.Children.Add(attach);
         var apiSettings = store.Data.Api;
         var modelName = apiSettings.UseChatGptPlan ?
             (string.IsNullOrEmpty(apiSettings.ChatGptModel) ? "ChatGPT" : apiSettings.ChatGptModel) : apiSettings.Model;
-        var send = IconAction("\uE724", "Nachricht senden", async () => await Send(editor), "SendButton");
+        var send = IconAction(SymbolKind.Send, T("Nachricht senden"), async () =>
+        {
+            if (editor.IsReadOnly) pending?.Cancel();
+            else await Send(editor);
+        }, "SendButton");
+        sendButton = send;
         send.VerticalAlignment = VerticalAlignment.Bottom;
-        send.IsEnabled = !string.IsNullOrWhiteSpace(draft);
-        send.ToolTip = ChatKeyboardHint + $"\nBis zu {OpenAi.HistoryLimit} frühere Nachrichten aus diesem Chat werden an OpenAI mitgesendet.";
+        send.Margin = new Thickness(0, 0, 0, 2);
+        send.IsEnabled = !string.IsNullOrWhiteSpace(state.Draft);
+        send.ToolTip = ChatKeyboardHint + (EnglishTutor ?
+            $"\nOpenAI receives up to {OpenAi.HistoryLimit} previous messages from this chat." :
+            $"\nBis zu {OpenAi.HistoryLimit} frühere Nachrichten aus diesem Chat werden an OpenAI mitgesendet.");
         DockPanel.SetDock(send, Dock.Right);
         inputRow.Children.Add(send);
-        inputRow.Children.Add(inputArea);
+
         var model = Button(modelName + "  ›", () =>
         {
             settingsSection = 0;
             Navigate("Settings");
         }, "NavButton");
         model.HorizontalAlignment = HorizontalAlignment.Left;
-        model.Margin = new Thickness(3, 2, 0, 0);
-        model.MinHeight = 26;
-        model.Padding = new Thickness(5, 2, 5, 2);
-        model.FontSize = 11;
-        model.Content = Text(modelName + "  ›", 11, "Secondary");
-        ((TextBlock)model.Content).TextWrapping = TextWrapping.NoWrap;
-        ((TextBlock)model.Content).TextTrimming = TextTrimming.CharacterEllipsis;
-        model.ToolTip = "Modelleinstellungen öffnen · " + modelName;
-        AutomationProperties.SetName(model, "Modelleinstellungen öffnen");
-        composerArea.Children.Add(model);
+        model.VerticalAlignment = VerticalAlignment.Bottom;
+        model.Margin = new Thickness(0, 0, 9, 3);
+        model.MinHeight = 30;
+        model.MaxWidth = 153;
+        model.Padding = new Thickness(8, 3, 8, 3);
+        var modelLabel = new DockPanel();
+        var arrow = Glyph(SymbolKind.Down, "Muted", 13);
+        arrow.Margin = new Thickness(7, 0, 0, 0);
+        DockPanel.SetDock(arrow, Dock.Right);
+        modelLabel.Children.Add(arrow);
+        var modelText = Text(modelName, 12, "Secondary");
+        modelText.TextWrapping = TextWrapping.NoWrap;
+        modelText.TextTrimming = TextTrimming.CharacterEllipsis;
+        modelLabel.Children.Add(modelText);
+        model.Content = modelLabel;
+        model.ToolTip = T("Modelleinstellungen öffnen · ") + modelName;
+        AutomationProperties.SetName(model, T("Modelleinstellungen öffnen"));
+        DockPanel.SetDock(model, Dock.Right);
+        inputRow.Children.Add(model);
+        inputRow.Children.Add(inputArea);
+        inputRow.SizeChanged += (_, args) =>
+        {
+            // Protect the editor when notes are open or an account has a very long model name.
+            bool narrow = args.NewSize.Width < 436;
+            model.MaxWidth = narrow ? 38 : Math.Clamp(args.NewSize.Width * .24, 106, 175);
+            modelText.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            arrow.Kind = narrow ? SymbolKind.Settings : SymbolKind.Down;
+            arrow.Width = arrow.Height = narrow ? 17 : 13;
+            arrow.Margin = new Thickness(narrow ? 0 : 7, 0, 0, 0);
+        };
         composer = editor;
         editor.AcceptsReturn = true;
         editor.TextWrapping = TextWrapping.Wrap;
         editor.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        editor.MinHeight = 36;
-        editor.MaxHeight = 125;
+        editor.MinHeight = 38;
+        editor.MaxLines = 5;
+        editor.MaxHeight = 113;
         editor.FontSize = 15;
-        editor.Padding = new Thickness(7, 7, 7, 5);
+        editor.Padding = new Thickness(6, 7, 6, 6);
         editor.Background = Brushes.Transparent;
         editor.BorderThickness = new Thickness(0);
 
         inputArea.Children.Add(editor);
-        var placeholder = Text("Frag etwas zu deinen Unterlagen …", 15, "Muted");
+        var hint = EnglishTutor ? "Ask me anything…" : "Frag mich etwas …";
+        var placeholder = Text(hint, 15, "Muted");
+        placeholder.TextWrapping = TextWrapping.NoWrap;
+        placeholder.TextTrimming = TextTrimming.CharacterEllipsis;
         placeholder.IsHitTestVisible = false;
         placeholder.VerticalAlignment = VerticalAlignment.Center;
         placeholder.Margin = new Thickness(6,0,0,0);
-        placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        placeholder.Visibility = editor.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         inputArea.Children.Add(placeholder);
         editor.TextChanged += (_, _) =>
         {
-            draft = editor.Text;
-            send.IsEnabled = !string.IsNullOrWhiteSpace(draft);
-            placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateSubmitButtons();
+            placeholder.Visibility = editor.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         };
         BindChatKeys(editor, async () => await Send(editor));
         return shell;
     }
 
-    private static void BindChatKeys(TextBox editor, Action send)
+    private FrameworkElement WelcomeArt(SymbolKind kind)
+    {
+        var icon = Plate(kind,50);
+        icon.Margin = Space(0,17);
+        return icon;
+    }
+
+    private UIElement ChatWelcome(Workspace item, ScrollViewer timeline)
+    {
+        var welcome = new StackPanel { Margin = new Thickness(25, 8, 25, 18), MaxWidth = 590,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        var illustration = WelcomeArt(SymbolKind.Chat);
+        welcome.Children.Add(illustration);
+        timeline.SizeChanged += (_, args) =>
+            illustration.Visibility = args.NewSize.Height < 255 ? Visibility.Collapsed : Visibility.Visible;
+        var greeting = Text(T("Was möchtest du verstehen?"), 24, strong: true);
+        greeting.TextAlignment = TextAlignment.Center;
+        AutomationProperties.SetHeadingLevel(greeting, AutomationHeadingLevel.Level1);
+        welcome.Children.Add(greeting);
+        var settings = store.Data.Api;
+        var hasPdfs = item.Materials.Any(m => m.IsPdf);
+        var guidance = Text("", 14, "Muted");
+        guidance.TextAlignment = TextAlignment.Center;
+        guidance.Margin = Space(7, 21);
+        welcome.Children.Add(guidance);
+        var starters = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        void Offer(SymbolKind icon, string label, Action action)
+        {
+            var starter = LabelAction(icon, label, action, starters.Children.Count == 0 ? "PrimaryButton" : null);
+            starter.Margin = new Thickness(4);
+            starter.MinHeight = 38;
+            starters.Children.Add(starter);
+        }
+        welcome.Children.Add(starters);
+        var host = Scroll(welcome);
+        if (settings.UseChatGptPlan)
+            welcome.Loaded += CheckAccount;
+        else
+            ShowOptions(settings.Budget <= 0 || settings.InputPrice <= 0 || settings.OutputPrice <= 0 || !HasStoredKey());
+        return host;
+
+        async void CheckAccount(object sender, RoutedEventArgs args)
+        {
+            welcome.Loaded -= CheckAccount;
+            bool signedIn;
+            try { signedIn = await chatGpt.Account() is not null; }
+            catch (Exception) { signedIn = false; }
+            if (chatWelcome == host && workspace == item) ShowOptions(!signedIn);
+        }
+
+        void ShowOptions(bool needsSetup)
+        {
+            guidance.Text = needsSetup
+                ? settings.UseChatGptPlan ? T("Melde dich bei ChatGPT an, um die erste Frage zu stellen.")
+                    : T("Richte deinen Tutor ein, um die erste Frage zu stellen.")
+                : !hasPdfs ? (EnglishTutor ? "You can chat without a PDF. For factual questions, add a PDF or start with /general."
+                    : "Du kannst ohne PDF chatten. Für Fachfragen füge ein PDF hinzu oder beginne mit /wissen.")
+                : settings.ShareSources ? (EnglishTutor ? "I use your PDFs for factual questions. Start with /general to allow general knowledge for one reply."
+                    : "Fachfragen beantworte ich aus deinen PDFs. Mit /wissen erlaubst du für eine Antwort auch Allgemeinwissen.")
+                : (EnglishTutor ? "You can chat with source search off. For factual questions, enable it or start with /general."
+                    : "Du kannst ohne Quellensuche chatten. Für Fachfragen aktiviere sie oder beginne mit /wissen.");
+            if (needsSetup)
+                Offer(SymbolKind.Settings, settings.UseChatGptPlan ? T("Zur Anmeldung") : T("Tutor einrichten"),
+                    () => { settingsSection = 0; Navigate("Settings"); });
+            if (!hasPdfs)
+                Offer(SymbolKind.Attach, T("Dateien hinzufügen"), () => Import(item));
+            else if (!settings.ShareSources)
+                Offer(SymbolKind.Library, T("Quellen verwalten"), () => Navigate("MCP tools"));
+            else if (!needsSetup)
+            {
+                Offer(SymbolKind.Summary, T("Zusammenfassen"), () => Suggest(T("Fasse die wichtigsten Punkte aus meinen Unterlagen zusammen.")));
+                Offer(SymbolKind.Quiz, T("Mit Fragen üben"), () => Suggest(T("Frag mich zu meinen Unterlagen ab. Stell jeweils eine Frage und warte auf meine Antwort.")));
+            }
+        }
+
+        bool HasStoredKey()
+        {
+            try { return keys.HasKey(); }
+            catch (Exception) { return false; }
+        }
+
+        void Suggest(string prompt)
+        {
+            if (composer is not { } input) return;
+            var existing = input.Text.TrimEnd();
+            if (existing.Length + prompt.Length + 2 <= input.MaxLength)
+                PutInComposer(existing.Length == 0 ? prompt : existing + Environment.NewLine + prompt);
+        }
+    }
+
+    private void BindChatKeys(TextBox editor, Action send)
     {
         AutomationProperties.SetHelpText(editor, ChatKeyboardHint);
         editor.PreviewKeyDown += (_, e) => e.Handled = HandleChatEnter(editor, e.Key, Keyboard.Modifiers, send);
@@ -239,6 +266,7 @@ public partial class MainWindow
     private static bool HandleChatEnter(TextBox editor, Key key, ModifierKeys modifiers, Action send)
     {
         if (key != Key.Enter) return false;
+        if (editor.IsReadOnly) return true;
         if (modifiers == ModifierKeys.None)
         {
             if (!string.IsNullOrWhiteSpace(editor.Text)) send();
@@ -264,35 +292,39 @@ public partial class MainWindow
         composer.Focus();
     }
 
-    private void AppendMessage(Panel reading, Workspace item, ChatMessage message, bool compact = false)
+    private FrameworkElement MessageView(Workspace item, ChatMessage message, bool compact = false)
     {
-        if (message.Role is "You" or "Du")
+        if (message.Role is "You" or "Du" or "user")
         {
-            reading.Children.Add(QuestionBubble(message.Text, compact));
-            return;
+            var question = QuestionBubble(message.Text, compact);
+            if (!compact) QuestionActions(question, message);
+            else question.Tag = message;
+            return question;
         }
         var bubble = AnswerPanel(message.Role, compact);
+        bubble.Tag = message;
         var answer = CreateAnswer(message.Role, compact);
         answer.Update(message.Text, complete: true, reveal: false);
         bubble.Children.Add(answer.View);
         AddAnswerActions(bubble, item, message, compact);
-        reading.Children.Add(bubble);
+        return bubble;
     }
 
     private static readonly FontFamily ChatMessageFont = new(new Uri("pack://application:,,,/"),
         "./Fonts/Cantarell/#Cantarell, Segoe UI Variable, Segoe UI");
 
     private ChatAnswer CreateAnswer(string role, bool compact) =>
-        new(role, compact, ChatMessageFont, Colour("Text"), Colour("Surface"), Colour("Muted"));
+        new(role, compact, ChatMessageFont, Colour("Text"), Colour("Sidebar"), Colour("Muted"));
 
     private StackPanel AnswerPanel(string role, bool compact)
     {
-        var bubble = new StackPanel { Margin = Space(0, compact ? 14 : 22) };
-        var headingRow = new DockPanel { Margin = Space(0, 7) };
-        var tutorIcon = Glyph("\uE8F1", "Primary");
+        var bubble = new StackPanel { Margin = Space(0, compact ? 14 : 30) };
+        var headingRow = new DockPanel { Margin = new Thickness(compact ? 0 : 4, 0, 0, 8) };
+        FrameworkElement tutorIcon = SystemParameters.HighContrast ? Glyph(SymbolKind.Book, "Text") :
+            new BookMark { Width = compact ? 17 : 20, Height = compact ? 17 : 20 };
         tutorIcon.Margin = new Thickness(0, 0, 7, 0);
         headingRow.Children.Add(tutorIcon);
-        var name = Text(role, 13, "Secondary", true);
+        var name = Text(role, compact ? 13 : 14, "Text", true);
         name.VerticalAlignment = VerticalAlignment.Center;
         headingRow.Children.Add(name);
         bubble.Children.Add(headingRow);
@@ -301,18 +333,20 @@ public partial class MainWindow
 
     private void AddAnswerActions(Panel bubble, Workspace item, ChatMessage message, bool compact)
     {
-        var copy = IconAction("\uE8C8", "Antwort kopieren", () =>
+        if (message.UsedGeneralKnowledge)
         {
-            try { Clipboard.SetText(message.Text); Say("Antwort kopiert."); }
-            catch (System.Runtime.InteropServices.ExternalException) { Say("Die Zwischenablage ist gerade nicht verfügbar.", true); }
-        });
-        copy.MinHeight = 28;
+            var notice = Text(EnglishTutor
+                ? "Includes unverified general knowledge. Some details may be incorrect."
+                : "Enthält ungeprüftes Allgemeinwissen. Angaben können fehlerhaft sein.",
+                12, "Muted");
+            notice.Margin = new Thickness(compact ? 0 : 5, 8, 0, 0);
+            notice.TextWrapping = TextWrapping.Wrap;
+            bubble.Children.Add(notice);
+        }
         if (message.Sources.Count != 0)
         {
             var sources = new WrapPanel();
-            var heading = Text(message.Sources.Count == 1 ? "Quelle aus deinen Unterlagen" : "Quellen aus deinen Unterlagen", 12, "Muted");
-            heading.Margin = Space(12,5);
-            bubble.Children.Add(heading);
+            sources.Margin = new Thickness(compact ? 0 : 5, 13, 0, 0);
             foreach (var link in message.Sources)
             {
                 var source = item.Materials.FirstOrDefault(m => m.Id == link.MaterialId);
@@ -320,43 +354,82 @@ public partial class MainWindow
                 var button = Button(source.Name, () => OpenSource(link));
                 button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 button.HorizontalAlignment = HorizontalAlignment.Left;
-                button.MaxWidth = compact ? 200 : 355;
+                button.MaxWidth = compact ? 195 : 350;
+                button.Padding = new Thickness(10, 4, 10, 4);
+                button.MinHeight = 31;
+                button.Background = Colour("Sidebar");
+                button.BorderBrush = Colour("Line");
                 button.Margin = new Thickness(0, 0, 6, 4);
                 var card = new DockPanel();
-                var icon = Glyph("\uE8A5", "Primary");
-                icon.Margin = new Thickness(0, 0, 10, 0);
+                var icon = Glyph(SymbolKind.Page, "Primary", 15);
+                icon.Margin = new Thickness(0, 0, 7, 0);
                 card.Children.Add(icon);
-                var label = new StackPanel();
-                var fileName = Text(source.Name, 13);
+                var unit = source.Format switch
+                {
+                    DocumentFormat.Word => EnglishTutor ? "Section" : "Abschnitt",
+                    DocumentFormat.PowerPoint => EnglishTutor ? "Slide" : "Folie",
+                    _ => EnglishTutor ? "Page" : "Seite"
+                };
+                var page = Text($"{unit} {link.Page}", 12, "Muted");
+                page.Margin = new Thickness(11,0,0,0);
+                DockPanel.SetDock(page, Dock.Right);
+                card.Children.Add(page);
+                var fileName = Text(source.Name, 12, "Secondary");
                 fileName.TextTrimming = TextTrimming.CharacterEllipsis;
                 fileName.TextWrapping = TextWrapping.NoWrap;
-                label.Children.Add(fileName);
-                label.Children.Add(Text($"Seite {link.Page}", 11, "Muted"));
-                card.Children.Add(label);
+                card.Children.Add(fileName);
                 button.Content = card;
-                button.ToolTip = $"{source.Name} · Seite {link.Page}";
-                AutomationProperties.SetName(button, $"{source.Name}, Seite {link.Page}");
+                button.ToolTip = $"{source.Name} · {unit} {link.Page}";
+                AutomationProperties.SetName(button, $"{source.Name}, {unit} {link.Page}");
                 sources.Children.Add(button);
             }
             bubble.Children.Add(sources);
         }
-        copy.HorizontalAlignment = HorizontalAlignment.Left;
-        copy.Margin = Space(5);
-        bubble.Children.Add(copy);
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(compact ? -6 : -2, 6, 0, 0) };
+        var copy = IconAction(SymbolKind.Copy, T("Antwort kopieren"), () => CopyMessage(message.Text));
+        var note = IconAction(SymbolKind.Note, T("Zu Notizen hinzufügen"), () => AppendNote(item, message.Text));
+        var cardAction = IconAction(SymbolKind.Cards, T("Lernkarte erstellen"), () => EditCard(item, back: message.Text));
+        var retry = IconAction(SymbolKind.Rotate, T("Antwort neu generieren"), async () => await Regenerate(message));
+        retry.ToolTip = T("Antwort in neuem Chat generieren · Original behalten");
+        foreach (var tool in compact ? new[] { copy, note } : new[] { copy, note, cardAction, retry })
+        {
+            tool.MinHeight = 30;
+            tool.Margin = new Thickness(0, 0, 2, 0);
+            ((Symbol)tool.Content).Foreground = Colour("Muted");
+            tools.Children.Add(tool);
+        }
+        bubble.Children.Add(tools);
     }
 
-    private Border QuestionBubble(string text, bool compact)
+    private void CopyMessage(string text)
     {
-        var message = Text(text, compact ? 13 : 15);
+        try { Clipboard.SetText(text); Say(T("Nachricht kopiert.")); }
+        catch (System.Runtime.InteropServices.ExternalException) { Say(T("Die Zwischenablage ist gerade nicht verfügbar."), true); }
+    }
+
+    private Border QuestionBubble(string text, bool compact, bool interactive = true)
+    {
+        var message = Text(text, compact ? 13 : 16);
         message.FontFamily = ChatMessageFont;
-        return new Border
+        message.LineHeight = compact ? 20 : 24;
+        var bubble = new Border
         {
-            Padding = new Thickness(14, 10, 14, 10), Background = Colour("AccentSurface"),
-            BorderBrush = Colour("AccentBorder"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12, 12, 4, 12), HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(compact ? 0 : 38, 0, 0, 20), MaxWidth = compact ? 230 : 460,
+            Padding = compact ? new Thickness(12,7,12,8) : new Thickness(17, 10, 17, 11),
+            Background = Colour("Bubble"), BorderBrush = Colour("BubbleEdge"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(compact ? 13 : 16), HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(compact ? 0 : 38, 0, 0, compact ? 16 : 25), MaxWidth = compact ? 230 : 510,
             Child = message
         };
+        if (interactive)
+        {
+            var menu = new ContextMenu { Style = StyleFor("ChatMenu") };
+            AddMenuAction(menu, T("Nachricht kopieren"), () => CopyMessage(text));
+            bubble.ContextMenu = menu;
+            bubble.Focusable = true;
+            bubble.FocusVisualStyle = StyleFor("KeyboardFocus");
+            AutomationProperties.SetName(bubble, T("Deine Nachricht"));
+        }
+        return bubble;
     }
 
     private async Task AnimateQuestion(Border question, string text, bool compact, Rect launch, CancellationToken cancel)
@@ -374,7 +447,7 @@ public partial class MainWindow
         transforms.Children.Add(scale);
         transforms.Children.Add(travel);
 
-        var moving = QuestionBubble(text, compact);
+        var moving = QuestionBubble(text, compact, interactive: false);
         moving.Margin = new Thickness(0);
         moving.Width = question.ActualWidth;
         moving.Height = question.ActualHeight;
@@ -423,72 +496,6 @@ public partial class MainWindow
         }
     }
 
-    private UIElement Materials(Workspace item)
-    {
-        var content = Column("Materials", $"{item.Materials.Count} {(item.Materials.Count == 1 ? "PDF" : "PDFs")} in {item.Name}");
-        var actions = new DockPanel { Margin = Space(0, 14) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-        DockPanel.SetDock(buttons, Dock.Right);
-        actions.Children.Add(buttons);
-        var search = Button("Search text", () => Search(materialsOnly: true));
-        search.MinHeight = 36;
-        search.Margin = new Thickness(8, 0, 6, 0);
-        buttons.Children.Add(search);
-        buttons.Children.Add(Button("Import PDFs", () => Import(item), "PrimaryButton"));
-        var filter = Field("Filter by file name");
-        filter.IsEnabled = item.Materials.Count > 0;
-        var filterBox = new Grid();
-        filterBox.Children.Add(filter);
-        var hint = Text("Filter by file name", 13, "Muted");
-        hint.VerticalAlignment = VerticalAlignment.Center;
-        hint.Margin = new Thickness(11, 0, 0, 0);
-        hint.IsHitTestVisible = false;
-        filterBox.Children.Add(hint);
-        actions.Children.Add(filterBox);
-        content.Children.Add(actions);
-        var list = Stack();
-        content.Children.Add(list);
-        filter.TextChanged += (_, _) => ShowMaterials();
-        ShowMaterials();
-        return Scroll(content);
-
-        void ShowMaterials()
-        {
-            var query = filter.Text.Trim();
-            hint.Visibility = filter.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            list.Children.Clear();
-            foreach (var material in item.Materials
-                .Where(material => material.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)))
-            {
-                var pages = material.Pages.Count;
-                var searchable = material.Pages.Count(text => text.Length > 0);
-                var entry = Button(material.Name, () => OpenSource(new SourceRef(material.Id, 1)), "NavButton");
-                entry.MinHeight = 44;
-                entry.ToolTip = material.Name;
-                AutomationProperties.SetName(entry, $"Open {material.Name}");
-                var details = $"{pages} {(pages == 1 ? "page" : "pages")} · {searchable} with text";
-                AutomationProperties.SetHelpText(entry, details);
-                var row = new DockPanel();
-                var chevron = Glyph("\uE76C", "Muted", 12);
-                DockPanel.SetDock(chevron, Dock.Right);
-                row.Children.Add(chevron);
-                var icon = Glyph("\uE8A5");
-                icon.Margin = new Thickness(0, 0, 12, 0);
-                row.Children.Add(icon);
-                var labels = Stack();
-                labels.Children.Add(Text(material.Name, 13, strong: true));
-                labels.Children.Add(Text(details, 11, "Muted"));
-                row.Children.Add(labels);
-                entry.Content = row;
-                list.Children.Add(entry);
-            }
-            if (list.Children.Count == 0)
-                list.Children.Add(Text(item.Materials.Count == 0
-                    ? "Import a PDF to start your material library."
-                    : "No PDFs match this file name.", 14, "Secondary"));
-        }
-    }
-
     private void AddRow(StackPanel panel, string title, string detail, string action, Action callback,
         bool destructive = false)
     {
@@ -514,14 +521,12 @@ public partial class MainWindow
 
     private UIElement McpSettings()
     {
-        var content = Column("PDF sources", "Manage what the tutor can search and cite from your workspace.");
-        var sharing = SettingsGroup(content, "Source access");
-        var toggle = SettingSwitch(sharing, "PDF source search",
-            "Relevant excerpts from the active workspace are sent to OpenAI so the tutor can cite original pages.",
-            store.Data.Api.ShareSources);
-        var diagnostic = SettingsGroup(content, "Local connection");
-        var status = Text(workspace is null ? "Open a workspace to test the connection." :
-            "Test the connection to the local PDF search tool.", 13, "Secondary");
+        var content = Column(T("Document sources"), T("Manage what the tutor can search and cite from your workspace."));
+        var sharing = SettingsGroup(content, T("Source access"));
+        var toggle = SettingSwitch(sharing, T("Document source search"), T(SourceSharingDescription), store.Data.Api.ShareSources);
+        var diagnostic = SettingsGroup(content, T("Local connection"));
+        var status = Text(workspace is null ? T("Open a workspace to test the connection.") :
+            T("Test the connection to the local document search tool."), 13, "Secondary");
         status.Margin = Space(0, 9);
         diagnostic.Children.Add(status);
         toggle.Click += (_, _) =>
@@ -531,7 +536,7 @@ public partial class MainWindow
             store.Data.Api.ShareSources = toggle.IsChecked == true;
             if (Save())
             {
-                Say(store.Data.Api.ShareSources ? "MCP source sharing enabled." : "MCP source sharing disabled.");
+                Say(store.Data.Api.ShareSources ? T("MCP source sharing enabled.") : T("MCP source sharing disabled."));
             }
             else
             {
@@ -539,283 +544,77 @@ public partial class MainWindow
                 toggle.IsChecked = previous;
             }
         };
-        var connection = Button("Test MCP connection", () => { });
+        var connection = Button(T("Test MCP connection"));
         connection.HorizontalAlignment = HorizontalAlignment.Left;
         connection.IsEnabled = workspace is not null;
         connection.Click += async (_, _) =>
         {
             if (Busy || workspace is not { } active) return;
             connection.IsEnabled = false;
-            status.Text = "Connecting to the local MCP server…";
+            status.Text = T("Connecting to the local MCP server…");
+            using var request = new CancellationTokenSource();
+            void Stop(object sender, RoutedEventArgs args) => request.Cancel();
+            connection.Unloaded += Stop;
             try
             {
                 await using var tool = StudyTools.Start(store, active, []);
-                await tool.Discover(CancellationToken.None);
-                status.Text = "Connected over stdio. The server advertised its PDF search tool.";
+                await tool.Discover(request.Token);
+                status.Text = T("Connected over stdio. The server advertised its document search tool.");
             }
-            catch (Exception error) { status.Text = "MCP connection failed. " + error.Message; }
-            finally { connection.IsEnabled = true; }
+            catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+            catch (Exception error) { status.Text = T("MCP connection failed. ") + error.Message; }
+            finally
+            {
+                connection.Unloaded -= Stop;
+                connection.IsEnabled = true;
+            }
         };
         diagnostic.Children.Add(connection);
-        var back = Button("Back to Lernchat", () => Navigate("Lernchat"), "NavButton");
+        var back = Button(T("Back to Lernchat"), () => Navigate("Lernchat"), "NavButton");
         back.HorizontalAlignment = HorizontalAlignment.Left;
         back.Margin = Space(10);
         content.Children.Add(back);
         return Scroll(content);
     }
 
-    private UIElement Settings()
-    {
-        var settings = store.Data.Api;
-        var content = new DockPanel { Margin = new Thickness(27, 22, 27, 14), MaxWidth = 960 };
-        var title = Text("Settings", 26, strong: true);
-        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
-        title.Margin = Space(0, 20);
-        DockPanel.SetDock(title, Dock.Top);
-        content.Children.Add(title);
-        var tabs = new TabControl { Style = StyleFor("SettingsTabs") };
-        var tutor = SettingsTab(tabs, "Tutor", "\uE8F2");
-        var sharing = SettingsTab(tabs, "Privacy", "\uE72E");
-        var backups = SettingsTab(tabs, "Backups", "\uE8B7");
-        tabs.SelectedIndex = settingsSection;
-        var connection = SettingsGroup(tutor, "Tutor connection");
-        var mode = new ComboBox
-        {
-            ItemsSource = new[] { "OpenAI API key", "ChatGPT plan (Work & Codex)" },
-            SelectedIndex = settings.UseChatGptPlan ? 1 : 0,
-            MinHeight = 34
-        };
-        AutomationProperties.SetName(mode, "Tutor connection mode");
-        SettingRow(connection, "Tutor connection mode", mode);
-        var apiFields = Stack();
-        connection.Children.Add(apiFields);
-        var planFields = Stack();
-        connection.Children.Add(planFields);
-        string keyStatus;
-        try { keyStatus = CredentialVault.Read() is null ? "No API key saved" : "A key is saved in Windows Credential Manager"; }
-        catch (Exception) { keyStatus = "Windows Credential Manager is currently unavailable"; }
-        var key = new PasswordBox { MinHeight = 34, MaxLength = 480 };
-        AutomationProperties.SetName(key, "OpenAI API key");
-        SettingRow(apiFields, "API key", key);
-        apiFields.Children.Add(Text(keyStatus, 12, "Muted"));
-        var model = Field("OpenAI model ID", settings.Model, 100);
-        var budget = Field("Monthly budget in USD", Number(settings.Budget), 14);
-        var input = Field("Input price in USD per million tokens", Number(settings.InputPrice), 14);
-        var output = Field("Output price in USD per million tokens", Number(settings.OutputPrice), 14);
-        SettingRow(apiFields, "Model ID", model);
-        var limits = SettingsGroup(tutor, "Spending controls");
-        SettingRow(limits, "Monthly budget in USD", budget);
-        SettingRow(limits, "Input in USD per million tokens", input);
-        SettingRow(limits, "Output in USD per million tokens", output);
-        var usage = Text($"Estimated usage and pending reservations this month · {api.Used:0.0000} USD", 12, "Muted");
-        usage.Margin = Space(10, 5);
-        limits.Children.Add(usage);
-        limits.Children.Add(Text("Use the current standard prices for your model. The local cap applies to requests from this installation.", 12, "Secondary"));
-        var accountStatus = Text("Sign in to use your ChatGPT Work and Codex allowance.", 12, "Muted");
-        planFields.Children.Add(accountStatus);
-        var modelPicker = new ComboBox { MinHeight = 34, IsEnabled = false };
-        AutomationProperties.SetName(modelPicker, "ChatGPT model");
-        SettingRow(planFields, "ChatGPT model", modelPicker);
-        var planActions = new WrapPanel { Margin = Space(8, 10) };
-        var cancelLogin = Button("Cancel", () => pending?.Cancel());
-        cancelLogin.Visibility = Visibility.Collapsed;
-        var signIn = Button("Continue with ChatGPT", () => RunPlanAction("Complete sign-in in your browser.",
-            async cancel =>
-            {
-                await chatGpt.Connect(cancel);
-                await LoadModels(cancel);
-            }), "PrimaryButton");
-        var refresh = Button("Load available models", () => RunPlanAction("Loading ChatGPT models.", LoadModels));
-        var signOut = Button("Sign out", () => RunPlanAction("Signing out of ChatGPT.", async cancel =>
-        {
-            var revoked = await chatGpt.Disconnect(cancel);
-            modelPicker.ItemsSource = null;
-            modelPicker.IsEnabled = false;
-            await ShowAccount();
-            Say(revoked ? "Signed out of ChatGPT." :
-                "Signed out locally. Open ChatGPT Settings → Security and login to disconnect the app remotely.", !revoked);
-        }));
-        foreach (var action in new[] { signIn, refresh, signOut, cancelLogin })
-        {
-            action.Margin = new Thickness(0, 0, 8, 4);
-            planActions.Children.Add(action);
-        }
-        planFields.Children.Add(planActions);
-        var planNote = Text("Eligible requests use your shared allowance or credits authorised in ChatGPT. " +
-            "Manage limits in ChatGPT Settings → Usage.", 12, "Secondary");
-        planNote.TextWrapping = TextWrapping.Wrap;
-        planFields.Children.Add(planNote);
-
-        var privacy = SettingsGroup(sharing, "Data sent to OpenAI");
-        var shareSources = SettingSwitch(privacy, "PDF source search",
-            "Let the tutor search your active workspace and send relevant PDF excerpts to OpenAI.", settings.ShareSources);
-        var contextLabel = Text("Chat history", 13, strong: true);
-        contextLabel.Margin = Space(12, 3);
-        privacy.Children.Add(contextLabel);
-        privacy.Children.Add(Text($"Every tutor request sends up to {OpenAi.HistoryLimit} earlier messages from the current chat " +
-            "to OpenAI. The notes chat uses its own history.", 12, "Secondary"));
-        var actions = new DockPanel { Margin = Space(10), LastChildFill = false };
-        var save = Button("Save settings", () =>
-        {
-            if (Busy) return;
-            var usePlan = settings.UseChatGptPlan;
-            var limit = settings.Budget;
-            var inPrice = settings.InputPrice;
-            var outPrice = settings.OutputPrice;
-            if (!usePlan && (string.IsNullOrWhiteSpace(model.Text) || !ParseNumber(budget.Text, out limit) ||
-                !ParseNumber(input.Text, out inPrice) || !ParseNumber(output.Text, out outPrice)))
-            {
-                Say("Enter a model ID and valid non-negative amounts in USD.", true);
-                return;
-            }
-            if (!usePlan && key.Password.Any(char.IsWhiteSpace))
-            {
-                Say("The API key cannot contain spaces or line breaks.", true);
-                return;
-            }
-            try
-            {
-                if (!usePlan && key.Password.Length > 0) CredentialVault.Save(key.Password);
-                store.Data.Api = new ApiSettings
-                {
-                    UseChatGptPlan = usePlan,
-                    ChatGptModel = (modelPicker.SelectedItem as ChatGptModel)?.Slug ?? settings.ChatGptModel,
-                    Model = usePlan ? settings.Model : model.Text.Trim(), Budget = limit, InputPrice = inPrice, OutputPrice = outPrice,
-                    ShareSources = shareSources.IsChecked == true
-                };
-                if (Save()) { Render(); Say("Settings saved."); }
-                else store.Data.Api = settings;
-            }
-            catch (Exception error) { Say(error.Message, true); }
-        }, "PrimaryButton");
-        DockPanel.SetDock(save, Dock.Right);
-        actions.Children.Add(save);
-        var remove = Button("Remove API key", () =>
-        {
-            if (Busy) return;
-            try { CredentialVault.Delete(); Render(); Say("API key removed."); }
-            catch (Exception error) { Say(error.Message, true); }
-        }, "DangerButton");
-        remove.HorizontalAlignment = HorizontalAlignment.Left;
-        remove.Margin = Space(6);
-        apiFields.Children.Add(remove);
-        DockPanel.SetDock(actions, Dock.Bottom);
-        content.Children.Add(actions);
-        content.Children.Add(tabs);
-        AddRow(backups, "Restore a workspace", "Open a ZIP backup as a separate workspace",
-            "Restore ZIP", RestoreWorkspace);
-        if (workspace is { } item)
-        {
-            AddRow(backups, item.Name, "Save this workspace and its original PDFs", "Export ZIP",
-                () => ExportWorkspace(item));
-            AddRow(backups, "Delete workspace", "Remove this workspace and its local documents", "Delete…",
-                () => DeleteWorkspace(item), destructive: true);
-        }
-        tabs.SelectionChanged += (_, args) =>
-        {
-            if (args.Source != tabs) return;
-            settingsSection = tabs.SelectedIndex;
-            actions.Visibility = settingsSection == 2 ? Visibility.Collapsed : Visibility.Visible;
-        };
-        actions.Visibility = settingsSection == 2 ? Visibility.Collapsed : Visibility.Visible;
-        mode.SelectionChanged += (_, _) =>
-        {
-            if (mode.SelectedIndex < 0) return;
-            var previous = settings.UseChatGptPlan;
-            var requested = mode.SelectedIndex == 1;
-            if (previous == requested) return;
-            settings.UseChatGptPlan = requested;
-            if (Busy || !Save())
-            {
-                settings.UseChatGptPlan = previous;
-                mode.SelectedIndex = previous ? 1 : 0;
-            }
-            UpdateMode();
-        };
-        UpdateMode();
-        return content;
-
-        void UpdateMode()
-        {
-            apiFields.Visibility = limits.Visibility = settings.UseChatGptPlan ? Visibility.Collapsed : Visibility.Visible;
-            planFields.Visibility = settings.UseChatGptPlan ? Visibility.Visible : Visibility.Collapsed;
-            if (settings.UseChatGptPlan) _ = ShowAccount();
-        }
-
-        async Task ShowAccount()
-        {
-            try
-            {
-                var account = await chatGpt.Account();
-                accountStatus.Text = account is null ? "Sign in to use your ChatGPT Work and Codex allowance."
-                    : $"Signed in as {account}";
-            }
-            catch (Exception) { accountStatus.Text = "The saved ChatGPT session could not be read."; }
-        }
-
-        async Task LoadModels(CancellationToken cancel)
-        {
-            await ShowAccount();
-            var token = await chatGpt.Token(cancel);
-            var models = await ChatGptSignIn.Models(token, cancel);
-            modelPicker.ItemsSource = models;
-            modelPicker.SelectedItem = models.FirstOrDefault(choice => choice.Slug == settings.ChatGptModel)
-                ?? models.FirstOrDefault();
-            modelPicker.IsEnabled = models.Length > 0;
-            Say(models.Length > 0 ? "Select a model and save your settings." : "ChatGPT returned no available models.");
-        }
-
-        async void RunPlanAction(string status, Func<CancellationToken, Task> action)
-        {
-            if (Busy) return;
-            using var operation = new CancellationTokenSource();
-            pending = operation;
-            cancelLogin.Visibility = Visibility.Visible;
-            mode.IsEnabled = false;
-            foreach (Button button in planActions.Children)
-                button.IsEnabled = button == cancelLogin;
-            Say(status);
-            try { await action(operation.Token); }
-            catch (OperationCanceledException)
-            {
-                Say(operation.IsCancellationRequested ? "ChatGPT operation cancelled." : "The ChatGPT operation timed out.", true);
-            }
-            catch (InvalidOperationException error) { Say(error.Message, true); }
-            catch (Exception) { Say("The ChatGPT connection could not be completed. Please try again.", true); }
-            finally
-            {
-                pending = null;
-                cancelLogin.Visibility = Visibility.Collapsed;
-                mode.IsEnabled = true;
-                foreach (Button button in planActions.Children) button.IsEnabled = true;
-            }
-        }
-    }
-
-    private StackPanel SettingsTab(TabControl tabs, string title, string glyph)
+    private StackPanel SettingsTab(TabControl tabs, string title, SymbolKind glyph)
     {
         var section = new StackPanel { Margin = new Thickness(0, 0, 8, 4) };
         var label = new StackPanel { Orientation = Orientation.Horizontal };
-        var icon = Glyph(glyph, "Muted", 13);
-        icon.Margin = new Thickness(0, 0, 9, 0);
+        var icon = Glyph(glyph, glyph switch
+        {
+            SymbolKind.Chat => "Primary",
+            SymbolKind.Lock => "Primary",
+            _ => "Secondary"
+        }, 17);
+        icon.Margin = new Thickness(0, 0, 11, 0);
         label.Children.Add(icon);
-        label.Children.Add(Text(title, 13));
+        label.Children.Add(Text(title, 14));
         var tab = new TabItem { Header = label, Content = Scroll(section), Style = StyleFor("SettingsTab") };
         AutomationProperties.SetName(tab, title);
         tabs.Items.Add(tab);
         return section;
     }
 
-    private StackPanel SettingsGroup(Panel section, string title)
+    private StackPanel SettingsGroup(Panel section, string title, bool inline = false)
     {
         var group = Stack();
         var heading = Text(title, 15, strong: true);
-        heading.Margin = Space(0, 5);
-        group.Children.Add(heading);
-        section.Children.Add(new Border
+        heading.Margin = new Thickness(inline ? 0 : 5, 0, 0, 9);
+        section.Children.Add(heading);
+        if (inline)
         {
-            BorderBrush = Colour("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(0, 4, 0, 14), Margin = Space(0, 16), Child = group
+            section.Children.Add(new Border
+            {
+                Child = group, Padding = Space(0, 21), Margin = Space(0, 19),
+                BorderBrush = Colour("Line"), BorderThickness = Space(0, 1)
+            });
+        }
+        else section.Children.Add(new Border
+        {
+            Background = Colour("Subtle"), CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(1), BorderBrush = Colour("Line"),
+            Padding = new Thickness(16, 7, 16, 13), Margin = Space(0, 16), Child = group
         });
         return group;
     }
@@ -824,25 +623,27 @@ public partial class MainWindow
     {
         var label = Stack();
         label.Children.Add(Text(title, 13, strong: true));
-        var description = Text(detail, 12, "Secondary");
+        var description = Text(detail, 13, "Secondary");
         description.Margin = Space(3);
         label.Children.Add(description);
         var control = new CheckBox { Style = StyleFor("SettingSwitch"), Content = label, IsChecked = enabled };
         AutomationProperties.SetName(control, title);
+        control.Checked += AnimateSwitch;
+        control.Unchecked += AnimateSwitch;
         group.Children.Add(control);
         return control;
     }
 
-    private static string Number(decimal amount) => amount.ToString("0.####", CultureInfo.InvariantCulture);
+    private static string Number(decimal amount) => amount.ToString("0.############################", CultureInfo.InvariantCulture);
     private static bool ParseNumber(string text, out decimal amount) =>
         decimal.TryParse(text.Replace(',', '.'), NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingWhite |
             NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture, out amount) && amount is >= 0 and <= 100_000;
 
     private void SettingRow(Panel panel, string label, Control field)
     {
-        var row = new Grid { MinHeight = 36, Margin = new Thickness(2,6,2,6) };
+        var row = new Grid { MinHeight = 36, Margin = new Thickness(1,7,1,7) };
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.92,GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.13,GridUnitType.Star) });
         var title = Text(label);
         title.VerticalAlignment = VerticalAlignment.Center;
         title.Margin = new Thickness(0,0,8,0);
@@ -863,126 +664,68 @@ public partial class MainWindow
 
     private void RenderInspector()
     {
+        MarkOpenMaterial();
         ResizeInspector();
-        if (workspace is not { } item) return;
+        if (notesToggle is not null)
+        {
+            notesToggle.Background = showMeta ? Colour("Selected") : Brushes.Transparent;
+            AutomationProperties.SetItemStatus(notesToggle, showMeta ? T("Open") : T("Closed"));
+        }
+        notesStatus = null;
+        metaTimeline = null;
+        metaScroll = null;
+        noteSendButton = null;
+        notesEditor = null;
+        noteComposer = null;
+        if (Inspector.Visibility != Visibility.Visible || workspace is not { } item)
+        {
+            InspectorHost.Content = null;
+            return;
+        }
         if (shownSource is { } reference)
         {
-            InspectorTitle.Text = "Source preview";
+            InspectorTitle.Text = T("Source preview");
             InspectorHost.Content = Source(item, reference);
         }
         else if (showMeta)
         {
-            InspectorTitle.Text = "Study notes";
+            InspectorTitle.Text = T("Study notes");
             InspectorHost.Content = Meta(item);
         }
         else InspectorHost.Content = null;
     }
 
-    private UIElement Source(Workspace item, SourceRef reference)
-    {
-        var content = Stack(13);
-        var material = item.Materials.FirstOrDefault(m => m.Id == reference.MaterialId);
-        if (material is null || reference.Page < 1 || reference.Page > material.Pages.Count) return content;
-        var fileTitle = Text(material.Name, 14, strong: true);
-        fileTitle.TextWrapping = TextWrapping.NoWrap;
-        fileTitle.TextTrimming = TextTrimming.CharacterEllipsis;
-        fileTitle.ToolTip = material.Name;
-        content.Children.Add(fileTitle);
-        var nav = new DockPanel { Margin = Space(9, 8) };
-        var previous = IconAction("\uE76B", "Previous PDF page", () => OpenSource(reference with { Page = reference.Page - 1 }), "ToolbarIcon");
-        previous.IsEnabled = reference.Page > 1;
-        nav.Children.Add(previous);
-        var next = IconAction("\uE76C", "Next PDF page", () => OpenSource(reference with { Page = reference.Page + 1 }), "ToolbarIcon");
-        next.IsEnabled = reference.Page < material.Pages.Count;
-        DockPanel.SetDock(next, Dock.Right);
-        nav.Children.Add(next);
-        var pageNumber = Text($"Page {reference.Page} of {material.Pages.Count}", 12, "Secondary");
-        pageNumber.TextAlignment = TextAlignment.Center;
-        pageNumber.VerticalAlignment = VerticalAlignment.Center;
-        nav.Children.Add(pageNumber);
-        content.Children.Add(nav);
-        var image = new Image { Stretch = Stretch.Uniform, MaxHeight = 420, Name = "OriginalPageImage" };
-        image.Loaded += async (_, _) =>
-        {
-            try { image.Source = await RenderPdfPage(store.PdfPath(material.Id), reference.Page); }
-            catch { image.Visibility = Visibility.Collapsed; }
-        };
-        AutomationProperties.SetName(image, $"Original page {reference.Page}");
-        content.Children.Add(image);
-        var expand = Button("Open full page", () =>
-        {
-            var full = new Image { Stretch = Stretch.Uniform };
-            var panel = Stack(12);
-            panel.Children.Add(full);
-            var dialog = Dialog($"Page {reference.Page} · {material.Name}", Scroll(panel), 780);
-            dialog.MaxHeight = Math.Min(SystemParameters.WorkArea.Height - 60, 960);
-            full.Loaded += async (_, _) =>
-            {
-                try { full.Source = await RenderPdfPage(store.PdfPath(material.Id), reference.Page); }
-                catch { panel.Children.Add(Text("Could not render the original page.", 14, "Error")); }
-            };
-            dialog.ShowDialog();
-        });
-        expand.Margin = Space(8, 8);
-        content.Children.Add(expand);
-        var box = Field("Extracted text from the source page", material.Pages[reference.Page - 1], 0);
-        box.TextWrapping = TextWrapping.Wrap;
-        box.AcceptsReturn = true;
-        box.IsReadOnly = true;
-        box.ContextMenu = null;
-        box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        box.MaxHeight = 310;
-        if (box.Text.Length == 0) box.Text = "No text could be extracted from this page.";
-        content.Children.Add(box);
-        return Scroll(content);
-    }
-
-    internal static async Task<BitmapImage> RenderPdfPage(string path, int number)
-    {
-        var file = await StorageFile.GetFileFromPathAsync(path);
-        var pdf = await Windows.Data.Pdf.PdfDocument.LoadFromFileAsync(file);
-        using var page = pdf.GetPage((uint)(number - 1));
-        using var stream = new InMemoryRandomAccessStream();
-        await page.RenderToStreamAsync(stream, new Windows.Data.Pdf.PdfPageRenderOptions { DestinationWidth = 960 });
-        stream.Seek(0);
-        using var source = stream.AsStreamForRead();
-        var bitmap = new BitmapImage();
-        bitmap.BeginInit();
-        bitmap.CacheOption = BitmapCacheOption.OnLoad;
-        bitmap.StreamSource = source;
-        bitmap.EndInit();
-        bitmap.Freeze();
-        return bitmap;
-    }
-
     private UIElement Meta(Workspace item)
     {
-        var content = Stack(12);
-        var noteSection = SettingsGroup(content, "Workspace notes");
-        var notes = Field("Notes on your study material", item.Notes, 6_000);
+        var content = new StackPanel { Margin = new Thickness(17, 19, 17, 12) };
+        var noteSection = SettingsGroup(content, T("Workspace notes"), inline: true);
+        var notes = Field(T("Notes on your study material"), item.Notes, NoteLimit);
+        notesEditor = notes;
         notes.AcceptsReturn = true;
         notes.TextWrapping = TextWrapping.Wrap;
-        notes.MinHeight = 80;
+        notes.MinHeight = 110;
         notes.MaxHeight = 180;
         notes.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         notes.Margin = Space(7, 5);
         noteSection.Children.Add(notes);
-        var saveNotes = Button("Save notes", () =>
-        {
-            if (Busy) return;
-            var before = item.Notes;
-            item.Notes = notes.Text;
-            if (Save()) Say("Study notes saved.");
-            else item.Notes = before;
-        });
-        saveNotes.HorizontalAlignment = HorizontalAlignment.Right;
-        noteSection.Children.Add(saveNotes);
-        var noteChat = SettingsGroup(content, "Notizchat");
-        noteChat.Children.Add(Text("Besprich deine Unterlagen und speichere die Änderungen, die du behalten möchtest.", 12, "Secondary"));
-        foreach (var message in item.Meta) AppendMessage(noteChat, item, message, compact: true);
+        var noteActions = new DockPanel();
+        var saveNotes = Button(T("Save now"), () => { if (FlushNotes()) Say(T("Study notes saved.")); }, "ToolbarButton");
+        DockPanel.SetDock(saveNotes, Dock.Right);
+        noteActions.Children.Add(saveNotes);
+        notesStatus = Text(notesChanged ? T("Saving…") : T("Saved locally"), 12, "Muted");
+        notesStatus.VerticalAlignment = VerticalAlignment.Center;
+        noteActions.Children.Add(notesStatus);
+        noteSection.Children.Add(noteActions);
+        notes.TextChanged += (_, _) => ScheduleNotesSave(item, notes.Text);
+        var noteChat = SettingsGroup(content, T("Notizchat"), inline: true);
+        noteChat.Children.Add(Text(T("Der Notizchat hat seinen eigenen Verlauf. Deine Notizen werden nicht automatisch mitgesendet."), 12, "Secondary"));
+        foreach (var message in item.Meta) noteChat.Children.Add(MessageView(item, message, compact: true));
         metaTimeline = new StackPanel();
         noteChat.Children.Add(metaTimeline);
-        var composer = Field("Frage zu den Lernnotizen", maxLength: 5_000);
+        var composer = Field(T("Frage zu den Lernnotizen"), maxLength: 5_000);
+        noteComposer = composer;
+        Session(item).NotesChat.Bind(composer);
+        composer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         composer.Margin = Space(9, 6);
         composer.AcceptsReturn = true;
         composer.TextWrapping = TextWrapping.Wrap;
@@ -991,106 +734,20 @@ public partial class MainWindow
         noteChat.Children.Add(composer);
         async void SendNote() => await Send(composer, meta: true);
         BindChatKeys(composer, SendNote);
-        var send = Button("Im Notizchat senden", SendNote, "PrimaryButton");
-        send.ToolTip = ChatKeyboardHint + $"\nBis zu {OpenAi.HistoryLimit} frühere Nachrichten aus dem Notizchat werden an OpenAI mitgesendet.";
+        var send = Button(T("Im Notizchat senden"), () =>
+        {
+            if (composer.IsReadOnly) pending?.Cancel();
+            else SendNote();
+        }, "PrimaryButton");
+        noteSendButton = send;
+        send.IsEnabled = !string.IsNullOrWhiteSpace(composer.Text);
+        composer.TextChanged += (_, _) => UpdateSubmitButtons();
+        send.ToolTip = ChatKeyboardHint + (EnglishTutor ?
+            $"\nOpenAI receives up to {OpenAi.HistoryLimit} previous messages from the notes chat." :
+            $"\nBis zu {OpenAi.HistoryLimit} frühere Nachrichten aus dem Notizchat werden an OpenAI mitgesendet.");
         noteChat.Children.Add(send);
         metaScroll = Scroll(content);
         return metaScroll;
     }
 
-    private Window Dialog(string title, UIElement content, double width = 425, Window? owner = null)
-    {
-        var window = new Window
-        {
-            Owner = owner ?? this, Title = title, Width = width, SizeToContent = SizeToContent.Height,
-            MaxHeight = Math.Min(750, SystemParameters.WorkArea.Height - 40), Content = content,
-            Background = Colour("Main"), Foreground = Colour("Text"), FontFamily = FontFamily, FontSize = 13,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
-        };
-        window.SourceInitialized += (_, _) => SetDarkCaption(window);
-        return window;
-    }
-
-    private string? Prompt(string title, string label, string initial, string action, int max, Window? owner = null,
-        string cancelText = "Cancel")
-    {
-        var content = Stack(18);
-        var field = Field(label, initial, max);
-        AddSetting(content, label, field);
-        var window = Dialog(title, content, owner: owner);
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = Space(13) };
-        var cancel = Button(cancelText, () => window.DialogResult = false);
-        cancel.IsCancel = true;
-        cancel.Margin = new Thickness(0, 0, 8, 0);
-        toolbar.Children.Add(cancel);
-        var confirm = Button(action, () => { if (!string.IsNullOrWhiteSpace(field.Text)) window.DialogResult = true; }, "PrimaryButton");
-        confirm.IsDefault = true;
-        toolbar.Children.Add(confirm);
-        content.Children.Add(toolbar);
-        window.Loaded += (_, _) => { field.Focus(); field.SelectAll(); };
-        return window.ShowDialog() == true ? field.Text.Trim() : null;
-    }
-
-    private void Search(bool materialsOnly = false)
-    {
-        if (Busy) return;
-        var content = Stack(14);
-        var title = materialsOnly ? "Search PDF text" : "Quick search";
-        var field = Field(title);
-        var queryBox = new DockPanel();
-        var searchIcon = Glyph("\uE721");
-        searchIcon.Margin = new Thickness(2, 0, 10, 0);
-        queryBox.Children.Add(searchIcon);
-        queryBox.Children.Add(field);
-        content.Children.Add(queryBox);
-        var results = Stack();
-        content.Children.Add(new ScrollViewer { Content = results, MaxHeight = 430, Margin = Space(9) });
-        var window = Dialog(title, content, 620);
-        void Add(string label, string glyph, Action callback) =>
-            AddNav(results, label, () => { window.Close(); callback(); }, false, glyph);
-        void Update()
-        {
-            results.Children.Clear();
-            var query = field.Text.Trim();
-            bool Match(string value) => value.Contains(query, StringComparison.OrdinalIgnoreCase);
-            if (!materialsOnly)
-            {
-                if (Match("Create workspace")) Add("Create workspace", "\uE710", CreateWorkspace);
-                if (Match("Settings")) Add("Settings", "\uE713", () => Navigate("Settings"));
-                foreach (var item in store.Data.Workspaces.Where(w => Match(w.Name)).Take(8))
-                    Add("Workspace · " + item.Name, "\uE8B7", () => SelectWorkspace(item));
-            }
-            if (workspace is { } current && query.Length >= 2)
-            {
-                if (!materialsOnly)
-                    foreach (var found in current.Chats.Where(c => Match(c.Title) || c.Messages.Any(m => Match(m.Text))).Take(5))
-                        Add("Chat · " + found.Title, "\uE8F2", () => SelectChat(found));
-                foreach (var material in current.Materials)
-                {
-                    if (!materialsOnly && Match(material.Name))
-                        Add(material.Name, "\uE8A5", () => OpenSource(new(material.Id, 1)));
-                    foreach (var found in material.Pages.Select((text, index) => (text, index)).Where(p => Match(p.text)).Take(4))
-                        Add($"{material.Name} · p. {found.index + 1}", "\uE8A5", () => OpenSource(new(material.Id, found.index + 1)));
-                    if (results.Children.Count >= 24) break;
-                }
-            }
-            if (results.Children.Count == 0)
-                results.Children.Add(Text(query.Length < 2 ? "Enter at least two characters to search." : "No results.", 13, "Muted"));
-        }
-        field.TextChanged += (_, _) => Update();
-        window.Loaded += (_, _) => field.Focus();
-        window.PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Escape) window.Close();
-            if (args.Key == Key.Down && field.IsFocused && results.Children.OfType<Button>().FirstOrDefault() is { } first)
-            { first.Focus(); args.Handled = true; }
-            if (args.Key == Key.Enter && field.IsFocused && results.Children.OfType<Button>().FirstOrDefault() is { } result)
-            {
-                args.Handled = true;
-                result.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            }
-        };
-        Update();
-        window.ShowDialog();
-    }
 }

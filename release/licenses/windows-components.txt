@@ -1,0 +1,56 @@
+Components distributed with Nur Für Dich for Windows
+
+The application source has its own LICENSE. Each bundled component keeps
+its own terms. This index supplements the original notices in this folder.
+
+Windows and .NET
+
+The self-contained .NET Windows build includes the runtime and WPF.
+See dotnet.txt, dotnet-third-party.txt and windows-desktop.txt alongside
+Microsoft's component breakdown for the Windows binaries.
+
+https://github.com/dotnet/core/blob/main/license-information-windows.md
+https://dotnet.microsoft.com/en-us/dotnet_library_license.htm
+https://learn.microsoft.com/en-us/legal/windows-sdk/license
+
+Windows interoperability
+
+Microsoft.Windows.SDK.NET.dll and WinRT.Runtime.dll are supplied through
+Microsoft.Windows.SDK.NET.Ref. The Windows SDK terms are linked above.
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+https://www.nuget.org/packages/Microsoft.Windows.SDK.NET.Ref
+https://aka.ms/WinSDKLicenseURL
+
+C#/WinRT runtime source and notice
+https://github.com/microsoft/CsWinRT/blob/8649ee3eeb2445ca2a36d80d878ef60b96a6c65d/LICENSE
+
+MIT License
+
+Copyright (c) Microsoft Corporation.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Document reader and font
+
+PdfPig 0.1.14, Apache License 2.0 with additional notices in PdfPig.txt
+https://www.nuget.org/packages/PdfPig/0.1.14
+
+Cantarell Regular and Bold, SIL Open Font License 1.1 in Cantarell.txt
+https://github.com/davelab6/cantarell

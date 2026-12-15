@@ -6,12 +6,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>NurFurDich</AssemblyName>
+    <ApplicationIcon>NurFurDich.ico</ApplicationIcon>
     <Product>Nur Für Dich</Product>
-    <Version>0.3.0</Version>
+    <Version>0.4.0-alpha.1</Version>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="PdfPig" Version="0.1.14" />
+    <Resource Include="NurFurDich.ico" />
     <Resource Include="Fonts/Cantarell/Cantarell-Regular.ttf;Fonts/Cantarell/Cantarell-Bold.ttf" />
     <None Include="../release/licenses/Cantarell.txt" Link="licenses/Cantarell.txt"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

@@ -10,9 +10,10 @@ namespace NurFurDich;
 
 internal sealed class ChatAnswer
 {
-    private enum BlockKind { Body, Heading, ListItem, Code }
+    private enum BlockKind { Body, Heading, ListItem, Code, Quote }
 
-    private static readonly Regex InlineMarker = new(@"\*\*|\x60");
+    private static readonly Regex InlineMarker = new(@"\*\*|\x60|(?<![\p{L}\p{N}_*])(?:\*(?=[^\s*])|_(?=[^\s_]))");
+    private static readonly Regex FormulaStart = new(@"(?<!\\)(\\\(|\\\[|\$\$|\$(?=[^\s$]))");
     private static readonly Regex Words = new(@"\S+\s*|\s+");
     private static readonly FontFamily CodeFont = new("Cascadia Mono, Consolas");
     private readonly FlowDocument document;
@@ -23,6 +24,7 @@ internal sealed class ChatAnswer
     private string previous = "";
     private int offset;
     private Paragraph? paragraph;
+    private Table? table;
     private BlockKind blockKind;
     private bool lineStarted;
     private bool inCode;
@@ -57,11 +59,12 @@ internal sealed class ChatAnswer
             if (!complete) return;
             document.Blocks.Clear();
             paragraph = null;
+            table = null;
             offset = 0;
             lineStarted = inCode = HasText = false;
         }
         previous = text;
-        var fade = reveal && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+        var fade = reveal && InterfaceMotion.Enabled;
         var animatedRuns = 0;
 
         View.BeginChange();
@@ -76,7 +79,43 @@ internal sealed class ChatAnswer
                 if (!lineStarted)
                 {
                     var line = text.AsSpan(offset, end - offset);
-                    if (!lineComplete && (line.IsWhiteSpace() || markdown && IsPartialPrefix(line))) break;
+                    var trimmed = line.TrimStart();
+                    if (!lineComplete && (line.IsWhiteSpace() || markdown && IsPartialPrefix(trimmed))) break;
+                    if (markdown && !inCode && trimmed.StartsWith("|"))
+                    {
+                        if (!lineComplete) break;
+                        var cells = TableCells(trimmed);
+                        if (table is null && cells.Length >= 2 && newline >= 0)
+                        {
+                            // Wait for the separator before showing the first row. Never flash raw Markdown.
+                            var dividerEnd = text.IndexOf('\n', newline + 1);
+                            if (dividerEnd < 0 && !complete) break;
+                            if (dividerEnd < 0) dividerEnd = text.Length;
+                            var dividers = TableCells(text.AsSpan(newline + 1, dividerEnd - newline - 1).Trim());
+                            if (dividers.Length == cells.Length && dividers.All(IsTableDivider))
+                            {
+                                AddTableRow(cells, header: true);
+                                offset = Math.Min(dividerEnd + 1, text.Length);
+                                continue;
+                            }
+                        }
+                        else if (table is not null && cells.Length == table.Columns.Count)
+                        {
+                            AddTableRow(cells, header: false);
+                            offset = newline >= 0 ? newline + 1 : text.Length;
+                            continue;
+                        }
+                    }
+                    table = null;
+                    if (markdown && !inCode && trimmed.TrimEnd() is "---" or "***" or "___")
+                    {
+                        if (!lineComplete) break;
+                        document.Blocks.Add(new Paragraph { LineHeight = 1, FontSize = 1, BorderBrush = codeBackground,
+                            BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 12, 0, 0) });
+                        paragraph = null;
+                        offset = newline >= 0 ? newline + 1 : text.Length;
+                        continue;
+                    }
                     var fence = markdown && line.StartsWith("\x60\x60\x60", StringComparison.Ordinal);
                     if (fence || !inCode && line.IsWhiteSpace())
                     {
@@ -90,21 +129,23 @@ internal sealed class ChatAnswer
                     int space = line.IndexOf(' ');
                     var level = markdown && !inCode && space is >= 1 and <= 6 &&
                         line[..space].IndexOfAnyExcept('#') < 0 ? space : 0;
-                    var markerLength = markdown && !inCode ? ListMarkerLength(line) : 0;
+                    var markerLength = markdown && !inCode ? ListMarkerLength(trimmed) : 0;
+                    var indent = markerLength > 0 ? line.Length - trimmed.Length : 0;
+                    var quote = markdown && !inCode && line.StartsWith("> ");
                     var kind = inCode ? BlockKind.Code : level > 0 ? BlockKind.Heading :
-                        markerLength > 0 ? BlockKind.ListItem : BlockKind.Body;
-                    var prefixLength = level > 0 ? level + 1 : markerLength;
+                        markerLength > 0 ? BlockKind.ListItem : quote ? BlockKind.Quote : BlockKind.Body;
+                    var prefixLength = level > 0 ? level + 1 : quote ? 2 : markerLength + indent;
                     if (prefixLength > 0 && !lineComplete && line[prefixLength..].IsWhiteSpace()) break;
                     if (paragraph is null || kind != blockKind || kind is BlockKind.Heading or BlockKind.ListItem)
                     {
-                        paragraph = CreateParagraph(kind, level, markerLength);
+                        paragraph = CreateParagraph(kind, level, markerLength, indent);
                         document.Blocks.Add(paragraph);
                         blockKind = kind;
                     }
                     else paragraph.Inlines.Add(new LineBreak());
                     if (markerLength > 0)
                     {
-                        var label = markerLength == 2 ? "•" : line[..(markerLength - 1)].ToString();
+                        var label = markerLength == 2 ? (indent == 0 ? "•" : "◦") : trimmed[..(markerLength - 1)].ToString();
                         paragraph.Inlines.Add(new Run(label + "  ") { Foreground = listMarker });
                         HasText = true;
                     }
@@ -115,6 +156,41 @@ internal sealed class ChatAnswer
                 while (offset < end)
                 {
                     Match? marker = markdown && !inCode ? InlineMarker.Match(text, offset, end - offset) : null;
+                    Match? math = markdown && !inCode ? FormulaStart.Match(text, offset, end - offset) : null;
+                    if (math is { Success: true } && (marker is not { Success: true } || math.Index < marker.Index))
+                    {
+                        var stop = math.Value switch { @"\(" => @"\)", @"\[" => @"\]", _ => math.Value };
+                        bool display = stop is @"\]" or "$$";
+                        int from = math.Index + math.Length;
+                        int limit = Math.Min(display ? text.Length : end, from + 1202);
+                        int to = text.IndexOf(stop, from, limit - from, StringComparison.Ordinal);
+                        Add(text[offset..math.Index]);
+                        offset = math.Index;
+                        if (to < 0)
+                        {
+                            if (!complete && (display || !lineComplete) && limit - from < 1202) return;
+                            Add(math.Value);
+                            offset = from;
+                            continue;
+                        }
+                        var expression = text[from..to].Trim();
+                        var formula = MathLayout.TryRender(expression, display, compact ? 14 : 17, document.Foreground, View);
+                        offset = to + stop.Length;
+                        if (formula != null)
+                        {
+                            HasText = true;
+                            paragraph!.Inlines.Add(formula);
+                        }
+                        else Add(text[math.Index..offset]);
+                        if (offset > end)
+                        {
+                            newline = text.IndexOf('\n', offset);
+                            end = newline < 0 ? text.Length : newline;
+                            if (end > offset && text[end - 1] == '\r') end--;
+                            lineComplete = newline >= 0 || complete;
+                        }
+                        continue;
+                    }
                     if (marker is not { Success: true })
                     {
                         int safeEnd = end;
@@ -135,7 +211,8 @@ internal sealed class ChatAnswer
                     }
                     else
                     {
-                        Add(text[start..close], bold: marker.Length == 2, code: marker.Length == 1);
+                        Add(text[start..close], bold: marker.Length == 2, code: marker.Value == "\x60",
+                            italic: marker.Value is "*" or "_");
                         offset = close + marker.Length;
                     }
                 }
@@ -148,30 +225,73 @@ internal sealed class ChatAnswer
         }
         finally { View.EndChange(); }
 
-        void Add(string value, bool bold = false, bool code = false)
+        void AddTableRow(string[] cells, bool header)
+        {
+            if (header)
+            {
+                table = new Table { CellSpacing = 0, Margin = new Thickness(0, document.Blocks.Count == 0 ? 0 : 12, 0, 2) };
+                for (int index = 0; index < cells.Length; index++)
+                    table.Columns.Add(new TableColumn { Width = new GridLength(1, GridUnitType.Star) });
+                table.RowGroups.Add(new TableRowGroup());
+                document.Blocks.Add(table);
+            }
+            var row = new TableRow();
+            table!.RowGroups[0].Rows.Add(row);
+            foreach (var value in cells)
+            {
+                paragraph = new Paragraph
+                {
+                    Margin = new Thickness(0), LineHeight = compact ? 18 : 22, FontSize = compact ? 12 : 15,
+                    FontWeight = header ? FontWeights.Bold : FontWeights.Normal
+                };
+                var cell = new TableCell(paragraph)
+                {
+                    Padding = new Thickness(compact ? 5 : 10, 7, compact ? 5 : 10, 7),
+                    BorderBrush = codeBackground, BorderThickness = new Thickness(0, 0, 0, 1)
+                };
+                if (header) cell.Background = codeBackground;
+                row.Cells.Add(cell);
+                int start = 0;
+                while (start < value.Length)
+                {
+                    var marker = InlineMarker.Match(value, start);
+                    if (!marker.Success) { Add(value[start..]); break; }
+                    var content = marker.Index + marker.Length;
+                    int close = value.IndexOf(marker.Value, content, StringComparison.Ordinal);
+                    if (close <= content) { Add(value[start..]); break; }
+                    Add(value[start..marker.Index]);
+                    Add(value[content..close], bold: marker.Length == 2, code: marker.Value == "\x60", italic: marker.Value is "*" or "_");
+                    start = close + marker.Length;
+                }
+            }
+            paragraph = null;
+        }
+
+        void Add(string value, bool bold = false, bool code = false, bool italic = false)
         {
             if (value.Length == 0 || paragraph is null) return;
             HasText = true;
             if (!fade)
             {
-                AddRun(value, bold, code);
+                AddRun(value, bold, code, italic);
                 return;
             }
             foreach (Match word in Words.Matches(value))
             {
                 if (animatedRuns >= 12)
                 {
-                    AddRun(value[word.Index..], bold, code, animate: true);
+                    AddRun(value[word.Index..], bold, code, italic, animate: true);
                     break;
                 }
-                AddRun(word.Value, bold, code, animate: !string.IsNullOrWhiteSpace(word.Value));
+                AddRun(word.Value, bold, code, italic, animate: !string.IsNullOrWhiteSpace(word.Value));
             }
         }
 
-        void AddRun(string value, bool bold, bool code, bool animate = false)
+        void AddRun(string value, bool bold, bool code, bool italic, bool animate = false)
         {
             var run = new Run(value);
             if (bold) run.FontWeight = FontWeights.Bold;
+            if (italic) run.FontStyle = FontStyles.Italic;
             if (code)
             {
                 run.FontFamily = CodeFont;
@@ -193,7 +313,7 @@ internal sealed class ChatAnswer
         }
     }
 
-    private Paragraph CreateParagraph(BlockKind kind, int level, int markerLength)
+    private Paragraph CreateParagraph(BlockKind kind, int level, int markerLength, int indentation)
     {
         var gap = kind switch
         {
@@ -216,8 +336,13 @@ internal sealed class ChatAnswer
                 break;
             case BlockKind.ListItem:
                 var indent = Math.Max(compact ? 18 : 22, markerLength * (compact ? 7 : 8));
-                result.Margin = new Thickness(indent, result.Margin.Top, 0, 0);
+                result.Margin = new Thickness(indent + Math.Min(indentation, 8) * (compact ? 6 : 9), result.Margin.Top, 0, 0);
                 result.TextIndent = -indent;
+                break;
+            case BlockKind.Quote:
+                result.BorderBrush = listMarker;
+                result.BorderThickness = new Thickness(2, 0, 0, 0);
+                result.Padding = new Thickness(12, 2, 0, 2);
                 break;
             case BlockKind.Code:
                 result.FontFamily = CodeFont;
@@ -230,6 +355,21 @@ internal sealed class ChatAnswer
         return result;
     }
 
+    private static string[] TableCells(ReadOnlySpan<char> line)
+    {
+        if (line.Length < 3 || line[0] != '|') return [];
+        var inner = line.TrimEnd()[1..];
+        if (inner.EndsWith("|")) inner = inner[..^1];
+        if (inner.Count('|') is < 1 or > 5) return [];
+        return inner.ToString().Split('|', StringSplitOptions.TrimEntries);
+    }
+
+    private static bool IsTableDivider(string value)
+    {
+        var cell = value.AsSpan().Trim(':');
+        return cell.Length >= 3 && cell.IndexOfAnyExcept('-') == -1;
+    }
+
     private static int ListMarkerLength(ReadOnlySpan<char> line)
     {
         if (line is ['-' or '*' or '+', ' ', ..]) return 2;
@@ -239,7 +379,7 @@ internal sealed class ChatAnswer
 
     private static bool IsPartialPrefix(ReadOnlySpan<char> line)
     {
-        if (line is ['-' or '*' or '+' or '\x60'] || line.SequenceEqual("\x60\x60") ||
+        if (line is ">" or "--" or "**" or "_" or "__" || line is ['-' or '*' or '+' or '\x60'] || line.SequenceEqual("\x60\x60") ||
             line.Length <= 6 && line.IndexOfAnyExcept('#') < 0) return true;
         var digits = LeadingDigits(line);
         return digits > 0 && line[digits..] is [] or ['.' or ')'];

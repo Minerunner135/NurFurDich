@@ -18,33 +18,48 @@ public partial class MainWindow : Window
     private readonly StudyStore store;
     private readonly OpenAi api;
     private readonly double captionHeight;
-    private readonly ChatGptSignIn chatGpt = new();
+    private readonly ChatGptSignIn chatGpt;
+    private readonly KeyStore keys;
     private Workspace? workspace;
     private Conversation? chat;
     private string page = "Home";
     private string returnFromSettings = "Home";
     private bool libraryOpen = true;
     private int settingsSection;
-    private string draft = "";
+    private bool closeAfterOperation;
+    private bool unsavedHistory;
     private CancellationTokenSource? pending;
-    private bool importing;
+    private CancellationTokenSource? fileOperation;
     private bool showMeta;
     private SourceRef? shownSource;
     private TextBox? composer;
+    private Button? sendButton;
+    private Button? noteSendButton;
+    private Button? notesToggle;
+    private UIElement? chatWelcome;
     private StackPanel? chatTimeline;
     private ChatScrollMotion? chatScroll;
     private StackPanel? metaTimeline;
     private ScrollViewer? metaScroll;
-    private bool Busy => pending is not null || importing;
-    internal MainWindow(StudyStore store, OpenAi? tutor = null)
+    private bool Busy => pending is not null || fileOperation is not null;
+    internal MainWindow(StudyStore store, OpenAi? tutor = null, KeyStore? keyStore = null, ChatGptSignIn? account = null)
     {
         InitializeComponent();
         captionHeight = WindowChrome.GetWindowChrome(this).CaptionHeight;
+        var area = SystemParameters.WorkArea;
+        MinHeight = Math.Min(MinHeight, Math.Max(430, area.Height - 16));
+        Width = Math.Min(Width, Math.Max(MinWidth, area.Width - 32));
+        Height = Math.Min(Height, Math.Max(MinHeight, area.Height - 32));
         this.store = store;
-        api = tutor ?? new OpenAi(store, getPlanToken: chatGpt.Token);
+        BindChromeLanguage();
+        keys = keyStore ?? KeyStore.Windows;
+        chatGpt = account ?? new ChatGptSignIn();
+        api = tutor ?? new OpenAi(store, getKey: keys.Read, getPlanToken: chatGpt.Token);
         workspace = store.Data.Workspaces.FirstOrDefault(w => w.Id == store.Data.ActiveWorkspace)
             ?? store.Data.Workspaces.FirstOrDefault();
         chat = workspace?.Chats.LastOrDefault();
+        noteTimer.Tick += (_, _) => FlushNotes();
+        statusExpiry.Tick += DismissStatus;
         StateChanged += (_, _) =>
         {
             UpdateWindowSizeButton();
@@ -54,17 +69,35 @@ public partial class MainWindow : Window
         {
             UpdateWindowFrame();
             ResizeInspector();
+            FitHeader();
         };
         LocationChanged += (_, _) => UpdateWindowFrame();
         DpiChanged += (_, _) => _ = Dispatcher.InvokeAsync(UpdateWindowFrame);
         Closing += (_, args) =>
         {
-            if (!Busy) return;
-            pending?.Cancel();
-            args.Cancel = true;
-            Say("Wait for the current operation to finish.");
+            if (Busy || dailyOperation is not null)
+            {
+                closeAfterOperation = true;
+                pending?.Cancel();
+                fileOperation?.Cancel();
+                dailyOperation?.Cancel();
+                args.Cancel = true;
+                Say(T("Finishing the current operation…"));
+            }
+            else if (!AllowLeaveSettings()) args.Cancel = true;
+            else if (!FlushNotes() || unsavedHistory && !Save())
+                args.Cancel = lastSaveConflict is { } conflict
+                    ? !Confirm(T("Library conflict"), T(conflict.Message), T("Close and keep both copies"), T("Keep open"))
+                    : !Confirm(T("Unsaved changes"), T("Your latest notes or messages could not be saved. Close without saving?"),
+                        T("Close without saving"), T("Keep open"));
         };
+        Closed += (_, _) => { noteTimer.Stop(); statusExpiry.Stop(); };
+        StartDailyCopies();
         PreviewKeyDown += OnShortcut;
+        AllowDrop = true;
+        PreviewDragOver += PreviewFileDrop;
+        PreviewDragLeave += (_, _) => DropOverlay.Visibility = Visibility.Collapsed;
+        PreviewDrop += ReceiveFileDrop;
         Render();
     }
 
@@ -81,7 +114,7 @@ public partial class MainWindow : Window
     private void UpdateWindowSizeButton()
     {
         var maximized = WindowState == WindowState.Maximized;
-        var label = maximized ? "Restore window" : "Maximize window";
+        var label = maximized ? T("Restore window") : T("Maximize window");
         ResizeWindowButton.Content = maximized ? "\uE923" : "\uE922";
         ResizeWindowButton.ToolTip = label;
         AutomationProperties.SetName(ResizeWindowButton, label);
@@ -148,10 +181,10 @@ public partial class MainWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ClientToScreen(nint window, ref NativePoint point);
 
-    internal static void SetDarkCaption(Window window)
+    internal static void SetLightCaption(Window window)
     {
         if (SystemParameters.HighContrast) return;
-        var value = 1;
+        var value = 0;
         _ = DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref value, sizeof(int));
     }
 
@@ -165,30 +198,47 @@ public partial class MainWindow : Window
     private TextBlock Text(string value, double size = 13, string colour = "Text", bool strong = false)
         => new() { Text = value, FontSize = size, Foreground = Colour(colour), FontWeight = strong ? FontWeights.SemiBold : FontWeights.Normal };
 
-    private Button Button(string title, Action action, string? style = null)
+    private Button Button(string title, Action? action = null, string? style = null)
     {
         var button = new Button { Content = title };
         if (style is not null) button.Style = StyleFor(style);
-        button.Click += (_, _) => action();
+        if (action is not null) button.Click += (_, _) => action();
         return button;
     }
 
-    private Button IconAction(string glyph, string label, Action action, string style = "IconButton")
+    private Button IconAction(SymbolKind glyph, string label, Action? action = null, string style = "IconButton")
     {
-        var button = Button(glyph, action, style);
-        button.FontFamily = new FontFamily("Segoe MDL2 Assets");
-        button.FontSize = 14;
+        var button = Button(label, action, style);
+        button.Content = Glyph(glyph, style == "SendButton" ? "Ink" : "Secondary", style == "SendButton" ? 19 : 17);
         button.ToolTip = label;
         AutomationProperties.SetName(button, label);
         return button;
     }
 
-    private TextBlock Glyph(string glyph, string colour = "Muted", double size = 14)
+    private Symbol Glyph(SymbolKind kind, string colour = "Muted", double size = 17) =>
+        new() { Kind = kind, Width = size, Height = size, Foreground = Colour(colour), VerticalAlignment = VerticalAlignment.Center };
+
+    private Button LabelAction(SymbolKind kind, string label, Action? action, string? style = null)
     {
-        var icon = Text(glyph, size, colour);
-        icon.FontFamily = new FontFamily("Segoe MDL2 Assets");
-        icon.VerticalAlignment = VerticalAlignment.Center;
-        return icon;
+        var button = Button(label, action, style);
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var primary = style == "PrimaryButton";
+        var icon = Glyph(kind, primary ? "Ink" : "Secondary", 16);
+        icon.Margin = new Thickness(0, 0, 8, 0);
+        row.Children.Add(icon);
+        var caption = Text(label, 13, primary ? "Ink" : "Text", primary);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        if (primary)
+        {
+            var foreground = new System.Windows.Data.Binding(nameof(Foreground)) { Source = button };
+            icon.SetBinding(ForegroundProperty, foreground);
+            caption.SetBinding(ForegroundProperty, foreground);
+        }
+        row.Children.Add(caption);
+        button.ContentTemplate = null;
+        button.Content = row;
+        AutomationProperties.SetName(button, label);
+        return button;
     }
 
     private TextBox Field(string name, string value = "", int maxLength = 500)
@@ -198,78 +248,84 @@ public partial class MainWindow : Window
         return box;
     }
 
-    private void Say(string message, bool error = false)
-    {
-        StatusText.Text = message;
-        StatusText.Foreground = Colour(error ? "Error" : "Muted");
-        StatusText.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
-    }
+    private LibraryConflictException? lastSaveConflict;
 
     private bool Save()
     {
-        try { store.Save(); return true; }
-        catch (Exception ex) { Say("Could not save. " + ex.Message, true); return false; }
+        lastSaveConflict = null;
+        try { store.Save(); unsavedHistory = false; NotesSaved(); return true; }
+        catch (LibraryConflictException ex)
+        {
+            lastSaveConflict = ex;
+            Say(T(ex.Message), true, ongoing: true);
+            return false;
+        }
+        catch (Exception ex) { Say(T("Could not save. ") + T(ex.Message), true); return false; }
     }
 
     private void Navigate(string view)
     {
-        if (Busy) return;
+        if (Busy || !AllowLeaveSettings()) return;
         var changingView = page != view;
         if (view == "Settings" && page != "Settings") returnFromSettings = page;
         page = view;
-        if (page == "Home")
+        if (page is "Home" or "Workspaces")
         {
             showMeta = false;
             shownSource = null;
         }
         Say("");
         Render();
-        var focus = page == "Home"
+        var focus = page is "Home" or "Workspaces"
             ? (FrameworkElement?)homeFocus
-            : page == "Lernchat" ? composer : null;
+            : page == "Lernchat" ? composer : page == "Lernziele" ? goalAction : null;
         if (focus is not null)
             _ = Dispatcher.InvokeAsync(() =>
             {
                 if (focus.IsLoaded && focus.IsVisible) focus.Focus();
             }, System.Windows.Threading.DispatcherPriority.Input);
-        if (changingView && SystemParameters.ClientAreaAnimation)
-            PageHost.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.8, 1,
-                TimeSpan.FromMilliseconds(100)) { FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop });
+        if (changingView && PageHost.Content is UIElement content) Reveal(content);
     }
 
-    private void SelectWorkspace(Workspace item)
+    private bool SelectWorkspace(Workspace item)
     {
-        if (Busy) return;
-        if (page != "Home" || workspace != item)
+        if (Busy || !AllowLeaveSettings()) return false;
+        var previous = store.Data.ActiveWorkspace;
+        store.Data.ActiveWorkspace = item.Id;
+        if (previous != item.Id && !Save())
         {
-            chat = item.Chats.LastOrDefault();
-            draft = "";
+            store.Data.ActiveWorkspace = previous;
+            return false;
         }
         if (workspace != item)
         {
             HistoryFilter.Clear();
             HistorySearch.Visibility = Visibility.Collapsed;
+            workspace = item;
+            var session = Session(item);
+            chat = session.Selected is { } last && item.Chats.Contains(last) ? last : item.Chats.LastOrDefault();
         }
-        workspace = item;
-        store.Data.ActiveWorkspace = item.Id;
         showMeta = false;
         shownSource = null;
-        if (Save()) Navigate("Lernchat");
+        Navigate("Lernchat");
+        return true;
     }
 
     private void SelectChat(Conversation item)
     {
-        if (Busy) return;
-        chat = item;
-        draft = "";
+        if (Busy || workspace is not { } current || !current.Chats.Contains(item) || !AllowLeaveSettings()) return;
+        if (item != chat) shownSource = null;
+        chat = Session(current).Selected = item;
         Navigate("Lernchat");
     }
 
+    private void BackClicked(object sender, RoutedEventArgs args) => Navigate(returnFromSettings);
     private void HomeClicked(object sender, RoutedEventArgs args) => Navigate("Home");
+    private void ShowWorkspaces(object sender, RoutedEventArgs args) => Navigate("Workspaces");
     private void NewChatClicked(object sender, RoutedEventArgs args)
     {
-        if (Busy || workspace is not { } item) return;
-        var created = new Conversation();
+        if (Busy || workspace is not { } item || !AllowLeaveSettings()) return;
+        var created = new Conversation { Title = T(Conversation.DefaultTitle) };
         item.Chats.Add(created);
         if (!Save())
         {
@@ -279,13 +335,14 @@ public partial class MainWindow : Window
         HistoryFilter.Clear();
         HistorySearch.Visibility = Visibility.Collapsed;
         SelectChat(created);
-        HistoryScroll.ScrollToTop();
+        if (ChatList.Children.OfType<Border>().FirstOrDefault(b => b.Tag == created) is { } row)
+            _ = Dispatcher.InvokeAsync(() => row.BringIntoView());
     }
 
     private void RenameChat(Conversation item)
     {
         if (Busy) return;
-        var title = Prompt("Chat umbenennen", "Chatname", item.Title, "Speichern", 90, cancelText: "Abbrechen");
+        var title = Prompt(T("Chat umbenennen"), T("Chatname"), item.Title, T("Speichern"), 90, cancelText: T("Abbrechen"));
         if (title is not null) SetChatTitle(item, title);
     }
 
@@ -301,13 +358,14 @@ public partial class MainWindow : Window
         }
         if (item == chat && page == "Lernchat") Breadcrumb.Text = title;
         RenderChatHistory();
-        Say("Chat umbenannt.");
+        Say(T("Chat umbenannt."));
     }
 
     private void ConfirmDeleteChat(Conversation item)
     {
-        if (Busy || MessageBox.Show(this, $"Möchtest du den Chat «{item.Title}» mit allen Nachrichten löschen?",
-                "Chat löschen", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (Busy || !Confirm(T("Chat löschen"), EnglishTutor ?
+            $"Permanently delete “{item.Title}” and all its messages?" :
+            $"Den Chat «{item.Title}» und alle seine Nachrichten unwiderruflich löschen?", T("Löschen"), T("Abbrechen")))
             return;
         DeleteChat(item);
     }
@@ -323,10 +381,12 @@ public partial class MainWindow : Window
             current.Chats.Insert(index, item);
             return;
         }
+        bool cleaned = PruneMemory(current);
+        var session = Session(current);
+        session.Chats.Remove(item);
         if (item == chat)
         {
-            chat = current.Chats.Count == 0 ? null : current.Chats[Math.Min(index, current.Chats.Count - 1)];
-            draft = "";
+            chat = session.Selected = current.Chats.Count == 0 ? null : current.Chats[Math.Min(index, current.Chats.Count - 1)];
             if (page == "Lernchat")
             {
                 shownSource = null;
@@ -335,7 +395,7 @@ public partial class MainWindow : Window
             else RenderChatHistory();
         }
         else RenderChatHistory();
-        Say("Chat gelöscht.");
+        Say(cleaned ? T("Chat gelöscht.") : T("Chat gelöscht. Zugehörige Lernhinweise konnten nicht entfernt werden und bleiben ausgeblendet."), !cleaned);
     }
     private void SearchClicked(object sender, RoutedEventArgs args) => Search();
     private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate("Settings");
@@ -349,12 +409,40 @@ public partial class MainWindow : Window
 
     private void OnShortcut(object sender, KeyEventArgs args)
     {
-        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (args.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (fileOperation is not null) fileOperation.Cancel();
+            else if (pending is not null) pending.Cancel();
+            else if (Inspector.Visibility == Visibility.Visible) CloseInspectorClicked(sender, args);
+            else if (HistorySearch.IsVisible) CloseHistorySearch();
+            else if (page == "Settings") Navigate(returnFromSettings);
+            else if (page == "MCP tools") Navigate("Lernchat");
+            else return;
+            args.Handled = true;
+            return;
+        }
+        if (Keyboard.Modifiers != ModifierKeys.Control || args.IsRepeat) return;
+        if (args.Key == Key.B && LibraryBookmark.Visibility == Visibility.Visible)
+        {
+            args.Handled = true;
+            ToggleLibrary(sender, args);
+        }
+        if (args.Key == Key.O && workspace is { } current && page is ("Materials" or "Lernchat" or "Lernziele"))
+        {
+            args.Handled = true;
+            Import(current);
+        }
         if (args.Key == Key.K) { args.Handled = true; Search(); }
+        if (args.Key == Key.F && page is "Materials" or "Lernchat" or "Home" or "Workspaces")
+        {
+            args.Handled = true;
+            if (page == "Lernchat" && chat is { Messages.Count: > 0 } currentChat) Search(within: currentChat);
+            else Search(materialsOnly: page == "Materials");
+        }
         if (args.Key == Key.N)
         {
             args.Handled = true;
-            if (workspace is null || page == "Home") CreateWorkspace();
+            if (workspace is null || page is "Home" or "Workspaces") CreateWorkspace();
             else NewChatClicked(sender, args);
         }
     }
@@ -362,70 +450,135 @@ public partial class MainWindow : Window
     private void CreateWorkspace()
     {
         if (Busy) return;
-        var name = Prompt("Create workspace", "Workspace name", "", "Create", 90);
+        var name = Prompt(T("Create workspace"), T("Workspace name"), "", T("Create"), 90);
         if (name is null) return;
-        var item = new Workspace { Name = name };
+        var item = new Workspace { Name = name, Cover = store.Data.Workspaces.Count % CoverArt.Count };
         store.Data.Workspaces.Add(item);
-        SelectWorkspace(item);
+        if (!SelectWorkspace(item)) store.Data.Workspaces.Remove(item);
     }
 
     private void Render()
     {
-        if (workspace is null && page is ("Lernchat" or "Materials")) page = "Home";
+        rememberPosition?.Invoke();
+        rememberPosition = null;
+        chatTimeline = null;
+        chatScroll = null;
+        revealLatest = null;
+        LatestButton.Visibility = Visibility.Collapsed;
+        if (workspace is null && page is ("Lernchat" or "Lernziele" or "Materials" or "Study")) page = "Home";
+        homeFocus = null;
         ApplyLibraryLayout();
         Navigation.Children.Clear();
         HeaderActions.Children.Clear();
         WorkspaceLabel.Text = workspace?.Name ?? "";
         WorkspaceLabel.ToolTip = workspace?.Name;
-        AddNav(Navigation, "Lernchat", () => Navigate("Lernchat"), page == "Lernchat", "\uE8F2");
-        AddNav(Navigation, "Materials", () => Navigate("Materials"), page == "Materials", "\uE8A5");
+        WorkspaceThumbnail.Content = SystemParameters.HighContrast ? Glyph(SymbolKind.Book, "Text", 24) :
+            new CoverArt(workspace?.Cover ?? 0);
+        WorkspaceSwitch.Visibility = SwitchRule.Visibility = workspace is null ? Visibility.Collapsed : Visibility.Visible;
+        WorkspaceSwitch.ToolTip = workspace is null ? "" : workspace.Name + T(" · Switch workspace");
+        AddNav(Navigation, T("Lernchat"), () => Navigate("Lernchat"), page == "Lernchat", SymbolKind.Chat);
+        AddNav(Navigation, T("Lernziele"), () => Navigate("Lernziele"), page == "Lernziele", SymbolKind.Target);
+        AddNav(Navigation, T("Materials"), () => Navigate("Materials"), page == "Materials", SymbolKind.Page);
+        AddNav(Navigation, T("Study"), () => Navigate("Study"), page == "Study", SymbolKind.Study);
         Navigation.Visibility = workspace is null ? Visibility.Collapsed : Visibility.Visible;
-        ChatTools.Visibility = Navigation.Visibility;
-        RenderChatHistory();
-        Breadcrumb.Text = page switch
-        {
-            "Home" => "",
-            "Lernchat" => chat?.Title ?? "Neues Gespräch",
-            _ => page
-        };
-        HomeNav.Background = page == "Home" ? Colour("Selected") : Brushes.Transparent;
-        HomeNav.BorderBrush = page == "Home" ? Colour("AccentBorder") : Brushes.Transparent;
-        AutomationProperties.SetItemStatus(HomeNav, page == "Home" ? "Current page" : "");
-        SettingsNav.Background = page == "Settings" ? Colour("Selected") : Brushes.Transparent;
-        SettingsNav.BorderBrush = page == "Settings" ? Colour("AccentBorder") : Brushes.Transparent;
-        SettingsNav.Visibility = page == "Settings" ? Visibility.Collapsed : Visibility.Visible;
-        if (page == "Settings")
-            HeaderActions.Children.Add(Button("Back", () => Navigate(returnFromSettings), "ToolbarButton"));
+        goalAction = null;
+        BlockNavigation.Children.Clear();
+        BlockScroll.Visibility = Visibility.Collapsed;
+        bool withChats = workspace is not null && page is ("Lernchat" or "Materials" or "MCP tools");
+        HistoryRule.Visibility = ChatTools.Visibility = HistorySearchHost.Visibility = HistoryScroll.Visibility =
+            withChats ? Visibility.Visible : Visibility.Collapsed;
+        if (withChats) RenderChatHistory();
+        else ChatList.Children.Clear();
+        Breadcrumb.Text = page == "Lernchat" ? chat?.Title ?? T("Neues Gespräch") : "";
+        Breadcrumb.ToolTip = Breadcrumb.Text;
+        ChatTop.Visibility = page == "Lernchat" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSearchHint();
+
+        bool overview = page == "Home";
+        bool inLibrary = page is "Home" or "Workspaces";
+        PathPage.Text = T(page == "Home" ? "Overview" : page);
+        bool inWorkspace = workspace is not null && page is ("Lernchat" or "Lernziele" or "Materials" or "Study" or "MCP tools");
+        ContextLine.Text = inWorkspace ? workspace!.Name : "";
+        ContextLine.ToolTip = workspace?.Name;
+        ContextLine.Visibility = PageDivider.Visibility = inWorkspace ? Visibility.Visible : Visibility.Collapsed;
+        CrumbRoot.Visibility = CrumbDivider.Visibility = page is "Settings" or "Workspaces" ? Visibility.Collapsed : Visibility.Visible;
+        BackNav.Visibility = page == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+        Selector.SetIsSelected(OverviewLink, overview);
+        Selector.SetIsSelected(AllWorkspaces, page == "Workspaces");
+        Selector.SetIsSelected(SettingsLink, page == "Settings");
+        AutomationProperties.SetItemStatus(OverviewLink, overview ? T("Current page") : "");
+        AutomationProperties.SetItemStatus(AllWorkspaces, page == "Workspaces" ? T("Current page") : "");
+        AutomationProperties.SetItemStatus(SettingsLink, page == "Settings" ? T("Current page") : "");
+        PageBorder.Background = inLibrary ? Brushes.Transparent : Colour("Main");
+        PageBorder.BorderThickness = new Thickness(inLibrary ? 0 : 1);
+        SurfaceShade.Visibility = inLibrary ? Visibility.Collapsed : Visibility.Visible;
+        notesToggle = null;
         if (page == "Lernchat" && workspace is not null)
         {
-            var mcp = Button("Quellen · " + McpStatus, () => Navigate("MCP tools"), "NavButton");
-            mcp.ToolTip = "MCP-Quellensuche verwalten";
-            AutomationProperties.SetName(mcp, "MCP-Quellensuche verwalten");
+            var mcp = LabelAction(SymbolKind.Library, T("Quellen · ") + McpStatus, () => Navigate("MCP tools"), "NavButton");
+            mcp.ToolTip = T("MCP-Quellensuche verwalten");
+            AutomationProperties.SetName(mcp, T("MCP-Quellensuche verwalten"));
             HeaderActions.Children.Add(mcp);
         }
         if (workspace is not null && page is ("Lernchat" or "Materials"))
         {
-            var notes = Button(page == "Lernchat" ? "Notizen" : "Study notes", () =>
+            var notes = LabelAction(SymbolKind.Note, page == "Lernchat" ? T("Notizen") : T("Study notes"), () =>
             {
                 if (Busy) return;
                 showMeta = !showMeta;
                 shownSource = null;
                 RenderInspector();
             }, "NavButton");
+            notesToggle = notes;
+            notes.ToolTip = page == "Lernchat" ? T("Notizen") : T("Study notes");
             notes.Margin = new Thickness(4, 0, 0, 0);
-            HeaderActions.Children.Add(notes);
+            if (page == "Lernchat") HeaderActions.Children.Add(notes);
         }
+        FitHeader();
         composer = null;
+        updateImagePreview = null;
+        settingsDirty = null;
+        showBackupState = null;
+        chatWelcome = null;
+        sendButton = null;
+        materialRows = null;
         PageHost.Content = page switch
         {
             "Home" => WorkspaceHome(),
+            "Workspaces" => WorkspaceHome(all: true),
             "Settings" => Settings(),
             "MCP tools" => McpSettings(),
+            "Study" when workspace is { } item => StudyPage(item),
             "Materials" when workspace is { } item => Materials(item),
+            "Lernziele" when workspace is { } item => LearningObjectives(item),
             "Lernchat" when workspace is { } item => Chat(item),
             _ => WorkspaceHome()
         };
         RenderInspector();
+    }
+
+    private void FitHeader()
+    {
+        GlobalSearchCaption.Text = FrameWidth >= 910 && page is ("Home" or "Workspaces") ? T("Search workspaces…") : T("Search…");
+        QuickSearchNav.Width = FrameWidth < 910 ? 139 : 225;
+        SearchCaption.Visibility = FrameWidth < 910 ? Visibility.Collapsed : Visibility.Visible;
+        // Preserve the source-sharing indicator even in a narrow chat.
+        if (notesToggle?.Content is not StackPanel content) return;
+        bool compact = page == "Lernchat" && (FrameWidth < 945 || InspectorOpen);
+        foreach (var child in content.Children.OfType<TextBlock>())
+            child.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var icon in content.Children.OfType<Symbol>())
+            icon.Margin = new Thickness(0, 0, compact ? 0 : 8, 0);
+    }
+
+    private void UpdateSearchHint()
+    {
+        QuickSearchNav.ToolTip = page switch
+        {
+            "Lernchat" when chat is { Messages.Count: > 0 } => T("Schnellsuche · Ctrl+K\nDiesen Chat durchsuchen · Ctrl+F"),
+            "Materials" => T("Quick search · Ctrl+K\nSearch document text · Ctrl+F"),
+            _ => T("Quick search · Ctrl+K")
+        };
     }
 
     private void RenderChatHistory()
@@ -436,7 +589,7 @@ public partial class MainWindow : Window
         if (!hasChats) HistorySearch.Visibility = Visibility.Collapsed;
         if (workspace is not null)
         {
-            foreach (var item in workspace.Chats.AsEnumerable().Reverse())
+            foreach (var item in OrderedChats(workspace))
                 ChatList.Children.Add(ChatRow(item));
         }
         FilterHistory();
@@ -445,22 +598,19 @@ public partial class MainWindow : Window
     private Border ChatRow(Conversation item)
     {
         var active = item == chat && page == "Lernchat";
-        var select = NavItem(item.Title, () => SelectChat(item), active);
+        var select = NavItem(item.Title, () => SelectChat(item), active, item.Pinned ? SymbolKind.Pin : null);
         select.Style = StyleFor("ChatSelectButton");
-        if (active) AutomationProperties.SetItemStatus(select, "Aktiver Chat");
+        if (active) AutomationProperties.SetItemStatus(select, T("Aktiver Chat"));
 
         var menu = new ContextMenu { Style = StyleFor("ChatMenu"), Placement = PlacementMode.Bottom };
-        var rename = new MenuItem { Header = "Umbenennen", Style = StyleFor("ChatMenuItem") };
-        rename.Click += (_, _) => RenameChat(item);
-        var delete = new MenuItem { Header = "Löschen", Style = StyleFor("ChatMenuItem") };
-        delete.Click += (_, _) => ConfirmDeleteChat(item);
-        menu.Items.Add(rename);
-        menu.Items.Add(delete);
+        AddMenuAction(menu, item.Pinned ? T("Loslösen") : T("Anheften"), () => PinChat(item));
+        AddMenuAction(menu, T("Umbenennen"), () => RenameChat(item));
+        AddMenuAction(menu, T("Löschen"), () => ConfirmDeleteChat(item), destructive: true);
 
-        var more = Button("Chat-Aktionen", () => { if (!Busy) menu.IsOpen = true; }, "ChatMenuButton");
-        more.Content = Text("⋮", 17, "Muted");
-        more.ToolTip = "Chat-Aktionen";
-        AutomationProperties.SetName(more, "Aktionen für " + item.Title);
+        var more = Button(T("Chat-Aktionen"), () => { if (!Busy) menu.IsOpen = true; }, "ChatMenuButton");
+        more.Content = Glyph(SymbolKind.More, "Muted", 16);
+        more.ToolTip = T("Chat-Aktionen");
+        AutomationProperties.SetName(more, T("Aktionen für ") + item.Title);
         more.ContextMenu = menu;
         menu.PlacementTarget = more;
         DockPanel.SetDock(more, Dock.Right);
@@ -468,47 +618,13 @@ public partial class MainWindow : Window
         var row = new DockPanel();
         row.Children.Add(more);
         row.Children.Add(select);
-        var frame = new Border { Tag = item, Child = row, Style = StyleFor("ChatHistoryRow") };
+        var frame = new Border { Tag = item, Child = row, Style = StyleFor("ChatHistoryRow"), Margin = Space(1, 1) };
         Selector.SetIsSelected(frame, active);
         return frame;
     }
 
-    private string McpStatus => !store.Data.Api.ShareSources ? "Aus" :
-        workspace?.Materials.Count > 0 ? "An" : "PDFs fehlen";
-
-    private void ToggleLibrary(object sender, RoutedEventArgs args)
-    {
-        var previousEdge = LibraryWidth.Width.Value + BookmarkSlide.X;
-        libraryOpen = !libraryOpen;
-        ApplyLibraryLayout();
-        ResizeInspector();
-        if (SystemParameters.ClientAreaAnimation)
-        {
-            BookmarkSlide.BeginAnimation(TranslateTransform.XProperty,
-                new System.Windows.Media.Animation.DoubleAnimation(previousEdge - LibraryWidth.Width.Value, 0, TimeSpan.FromMilliseconds(150))
-                {
-                    EasingFunction = new System.Windows.Media.Animation.QuadraticEase
-                    {
-                        EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut
-                    },
-                    FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop
-                });
-        }
-    }
-
-    private void ApplyLibraryLayout()
-    {
-        var canShowLibrary = page is not ("Home" or "Settings");
-        var visible = libraryOpen && canShowLibrary;
-        LibraryBookmark.Visibility = canShowLibrary ? Visibility.Visible : Visibility.Collapsed;
-        LibraryBookmark.IsChecked = visible;
-        LibraryBookmark.ToolTip = visible ? "Hide sidebar" : "Show sidebar";
-        PageHost.Margin = new Thickness(canShowLibrary ? LibraryBookmark.Width : 0, 0, 0, 0);
-        Library.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        LibraryWidth.Width = new GridLength(visible ? 232 : 0);
-        ContextLine.Text = !visible && canShowLibrary ? workspace?.Name ?? "" : "";
-        ContextLine.Visibility = ContextLine.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    }
+    private string McpStatus => !store.Data.Api.ShareSources ? T("Aus") :
+        workspace?.Materials.Any(m => m.IsPdf) == true ? T("An") : (EnglishTutor ? "No PDF" : "Kein PDF");
 
     private void HistorySearchClicked(object sender, RoutedEventArgs args)
     {
@@ -523,9 +639,21 @@ public partial class MainWindow : Window
 
     private void HistoryFilterKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key != Key.Escape) return;
-        args.Handled = true;
-        CloseHistorySearch();
+        if (args.Key == Key.Enter)
+        {
+            if (ChatList.Children.OfType<Border>().FirstOrDefault(row => row.Visibility == Visibility.Visible)?.Tag is Conversation result)
+            {
+                args.Handled = true;
+                CloseHistorySearch();
+                SelectChat(result);
+            }
+            return;
+        }
+        if (args.Key == Key.Escape)
+        {
+            args.Handled = true;
+            CloseHistorySearch();
+        }
     }
 
     private void CloseHistorySearch()
@@ -548,32 +676,31 @@ public partial class MainWindow : Window
         EmptyHistory.Visibility = workspace is not null &&
             !ChatList.Children.OfType<Border>().Any(row => row.Visibility == Visibility.Visible)
                 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyHistory.Text = query.Length == 0 ? "Noch keine Chats" : "Keine passenden Chats";
+        EmptyHistory.Text = query.Length == 0 ? T("Noch keine Chats") : T("Keine passenden Chats");
     }
 
-    private void AddNav(StackPanel container, string label, Action click, bool active, string? glyph = null)
+    private void AddNav(StackPanel container, string label, Action click, bool active, SymbolKind? glyph = null)
     {
         var button = NavItem(label, click, active, glyph);
-        if (active && (chat is null || page != "Lernchat"))
-        {
-            button.Background = Colour("Selected");
-            button.BorderBrush = Colour("AccentBorder");
-        }
+        button.Style = StyleFor("NavigationItem");
+        Selector.SetIsSelected(button, active);
+        if (active) AutomationProperties.SetItemStatus(button, T("Current page"));
         container.Children.Add(button);
     }
 
-    private Button NavItem(string label, Action click, bool active, string? glyph = null)
+    private Button NavItem(string label, Action click, bool active, SymbolKind? glyph = null)
     {
         var button = Button(label, click, "NavButton");
         var row = new DockPanel();
         if (glyph is not null)
         {
-            var icon = Glyph(glyph, active ? "Primary" : "Muted");
-            icon.Width = 25;
+            var icon = Glyph(glyph.Value, active ? "Primary" : "Secondary", 18);
+            icon.Margin = new Thickness(0, 0, 10, 0);
             row.Children.Add(icon);
         }
         row.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.NoWrap,
-            FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
+            FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = Colour(active ? "Text" : "Secondary") });
         button.Content = row;
         button.ToolTip = label;
         AutomationProperties.SetName(button, label);
@@ -581,57 +708,14 @@ public partial class MainWindow : Window
         return button;
     }
 
-    private void ResizeInspector()
+    private void OpenSource(SourceRef reference, string query = "")
     {
-        var width = ActualWidth > 0 ? ActualWidth : Width;
-        var open = page is not ("Home" or "Settings" or "MCP tools") && (showMeta || shownSource is not null);
-        var overlay = open && width - LibraryWidth.Width.Value - PageHost.Margin.Left < 765;
-        InspectorWidth.Width = new GridLength(open && !overlay ? 312 : 0);
-        Grid.SetColumn(Inspector, overlay ? 1 : 2);
-        Panel.SetZIndex(Inspector, overlay ? 5 : 0);
-        Inspector.Width = overlay ? 278 : double.NaN;
-        Inspector.HorizontalAlignment = overlay ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
-        Inspector.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void OpenSource(SourceRef reference)
-    {
-        if (Busy) return;
-        if (page == "Home") Navigate("Materials");
+        if (Busy || !AllowLeaveSettings()) return;
+        if (page is not ("Lernchat" or "Materials")) Navigate("Materials");
         shownSource = reference;
+        sourceQuery = query;
         showMeta = false;
         RenderInspector();
-    }
-
-    private async void Import(Workspace item, string[]? selected = null)
-    {
-        if (Busy) return;
-        if (selected is null)
-        {
-            var picker = new OpenFileDialog { Filter = "PDF-Dokumente (*.pdf)|*.pdf", Multiselect = true };
-            if (picker.ShowDialog(this) != true) return;
-            selected = picker.FileNames;
-        }
-        if (selected.Length > 12)
-        {
-            Say("Import up to twelve PDFs at a time.", true);
-            return;
-        }
-        importing = true;
-        Say("Extracting PDF text and page references locally…");
-        try
-        {
-            var known = item.Materials.Select(material => material.Hash).ToHashSet();
-            var incoming = await Task.Run(() => selected.Select(Documents.Read)
-                .Where(entry => known.Add(entry.Material.Hash)).ToArray());
-            store.CommitImport(item, incoming);
-            page = "Materials";
-            Render();
-            Say(incoming.Length == 0 ? "The selected PDFs are already in this workspace." :
-                $"{incoming.Length} PDF(s) imported.");
-        }
-        catch (Exception error) { Say("Could not import the PDF. " + error.Message, true); }
-        finally { importing = false; }
     }
 
     private async Task Send(TextBox editor, bool meta = false)
@@ -640,104 +724,152 @@ public partial class MainWindow : Window
         var originalText = editor.Text;
         var value = originalText.Trim();
         if (value.Length == 0) return;
+        if (!meta) revealLatest?.Invoke();
         var selectionStart = editor.SelectionStart;
         var selectionLength = editor.SelectionLength;
-        Rect? launch = SystemParameters.ClientAreaAnimation && editor.IsVisible
+        Rect? launch = MotionEnabled && editor.IsVisible
             ? new Rect(editor.TranslatePoint(new Point(0, 0), MessageMotionLayer), editor.RenderSize)
             : null;
-        var apiSettings = store.Data.Api;
         var activeChat = chat;
+        var draftState = meta ? null : Session(item).For(activeChat);
+        var picture = draftState?.Picture;
+        if (draftState != null) draftState.Picture = null;
+        if (picture != null) updateImagePreview?.Invoke();
         var history = meta ? item.Meta : activeChat?.Messages;
-        List<(SourceRef Source, string Name, string Excerpt)> sources = [];
 
         using var cancellation = new CancellationTokenSource();
         pending = cancellation;
-        var cancelButton = Button("Stop", cancellation.Cancel);
-        HeaderActions.Children.Add(cancelButton);
+        var sendControl = meta ? noteSendButton : sendButton;
+        var originalContent = sendControl?.Content;
+        var originalHint = sendControl?.ToolTip;
         editor.IsReadOnly = true;
         editor.Clear();
+        UpdateSubmitButtons();
+        if (sendControl is not null)
+        {
+            sendControl.Content = meta ? T("Antwort stoppen") : Glyph(SymbolKind.Stop, "Ink", 19);
+            sendControl.IsEnabled = true;
+            sendControl.ToolTip = T("Antwort stoppen · Esc");
+            AutomationProperties.SetName(sendControl, T("Antwort stoppen"));
+        }
+        if (!meta && chatWelcome is not null) chatWelcome.Visibility = Visibility.Collapsed;
         var timeline = meta ? metaTimeline : chatTimeline;
         var scroll = meta ? metaScroll : null;
         var scrollMotion = meta ? null : chatScroll;
-        var live = Text("OpenAI antwortet …", meta ? 13 : 15, "Muted");
+        var live = Text(T("Antwort wird vorbereitet"), meta ? 13 : 14, "Muted");
+        var indicator = Thinking(live);
         var answerPanel = AnswerPanel("Tutor", meta);
         var answer = CreateAnswer("Tutor", meta);
         answer.View.Visibility = Visibility.Collapsed;
-        answerPanel.Children.Add(live);
+        answerPanel.Children.Add(indicator);
         answerPanel.Children.Add(answer.View);
         var waiting = Stack();
         var question = QuestionBubble(value, meta);
         waiting.Children.Add(question);
         waiting.Children.Add(answerPanel);
         timeline?.Children.Add(waiting);
-        Say("Anfrage wird an OpenAI gesendet …");
+        Say("", ongoing: true);
         if (meta) question.BringIntoView();
         else scrollMotion?.ScrollToEnd();
         var entrance = launch is { } origin ? AnimateQuestion(question, value, meta, origin, cancellation.Token) : Task.CompletedTask;
-        var playback = new ChatAnswerPlayback(ShowAnswer, SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast,
+        var playback = new ChatAnswerPlayback(ShowAnswer, MotionEnabled,
             cancellation.Token);
         var answered = false;
         try
         {
-            await using var tools = apiSettings.ShareSources && item.Materials.Count > 0
-                ? StudyTools.Start(store, item, sources)
-                : null;
-            var response = await api.Send(value, cancellation.Token, playback.Push,
-                tools, () => sources.Count, () =>
-            {
-                live.Text = "MCP durchsucht die PDFs im Arbeitsbereich …";
-                Say("MCP-Quellensuche läuft.");
-            }, history, notesChat: meta);
+            var memory = meta ? null : ReadProfile(item);
+            var response = await api.Send(item, value, cancellation.Token,
+                onStudyTool: () => live.Text = T("Suche in deinen Unterlagen"),
+                history: history, notesChat: meta, memory: memory, image: picture,
+                onSending: () => live.Text = T("Antwort wird vorbereitet"));
             var presented = playback.FinishAsync(response.Text);
             await entrance;
             await presented;
             cancellation.Token.ThrowIfCancellationRequested();
             bool followTail = AtTail();
-            var cited = response.Sources.Select(index => sources[index - 1].Source).ToList();
-            var userMessage = new ChatMessage("Du", value, []);
-            var tutorMessage = new ChatMessage("Tutor", response.Text, cited);
+            var userMessage = new ChatMessage("Du", value, [])
+            {
+                MemoryKey = memory?.Collect == true ? Guid.NewGuid() : null, HadImage = picture != null
+            };
+            var tutorMessage = new ChatMessage("Tutor", response.Text, response.Sources)
+            {
+                UsedGeneralKnowledge = response.UsedGeneralKnowledge
+            };
             if (meta) item.Meta.AddRange([userMessage, tutorMessage]);
             else
             {
                 var firstMessage = activeChat is null || activeChat.Messages.Count == 0;
-                activeChat ??= new Conversation();
-                if (firstMessage && activeChat.Title == Conversation.DefaultTitle)
-                    activeChat.Title = Limit(value.Replace('\n', ' '), 34);
+                var session = Session(item);
+                if (activeChat is null)
+                {
+                    activeChat = new Conversation();
+                    session.Chats[activeChat] = session.NewChat;
+                    session.NewChat = new();
+                }
+                if (firstMessage && activeChat.Title is Conversation.DefaultTitle or "New chat")
+                    activeChat.Title = Limit(value.ReplaceLineEndings(" "), 56);
                 if (!item.Chats.Contains(activeChat)) item.Chats.Add(activeChat);
                 activeChat.Messages.AddRange([userMessage, tutorMessage]);
-                chat = activeChat;
+                QuestionActions(question, userMessage);
+                chat = session.Selected = activeChat;
                 if (firstMessage)
                 {
                     Breadcrumb.Text = activeChat.Title;
+                    Breadcrumb.ToolTip = activeChat.Title;
+                    UpdateSearchHint();
                     RenderChatHistory();
                 }
             }
             answered = true;
+            unsavedHistory = true;
             AddAnswerActions(answerPanel, item, tutorMessage, meta);
             if (followTail) FollowTail();
             if (Save())
-                Say(tools?.WasCalled == true ? "MCP-Quellensuche verwendet." : "");
+            {
+                Say("");
+                if (memory?.Suggest(response.Memory, userMessage) is { } suggested && SaveProfile(item, suggested))
+                    Say(GermanUi ? "Neuer Lernhinweis unter Lernen → Gedächtnis." : T("Neuer Lernhinweis unter Study → Memory."));
+            }
         }
         catch (OperationCanceledException)
         {
-            Say(cancellation.IsCancellationRequested ? "Anfrage gestoppt. Dein Entwurf bleibt erhalten." :
-                "OpenAI hat zu lange gebraucht. Dein Entwurf bleibt erhalten.", !cancellation.IsCancellationRequested);
+            Say(cancellation.IsCancellationRequested ? T("Anfrage gestoppt. Dein Entwurf bleibt erhalten.") :
+                T("OpenAI hat zu lange gebraucht. Dein Entwurf bleibt erhalten."), !cancellation.IsCancellationRequested);
         }
-        catch (Exception error) { Say(error.Message + " Dein Entwurf bleibt erhalten.", true); }
+        catch (System.Net.Http.HttpRequestException)
+        {
+            Say(T("OpenAI ist nicht erreichbar. Prüfe deine Verbindung. Dein Entwurf bleibt erhalten."), true);
+        }
+        catch (Exception error) { Say(T(error.Message) + T(" Dein Entwurf bleibt erhalten."), true); }
         finally
         {
             if (!answered) cancellation.Cancel();
             await entrance;
             await playback.WaitAsync();
             pending = null;
-            HeaderActions.Children.Remove(cancelButton);
             editor.IsReadOnly = false;
+            if (sendControl is not null)
+            {
+                sendControl.Content = originalContent;
+                sendControl.ToolTip = originalHint;
+                sendControl.IsEnabled = false;
+                AutomationProperties.SetName(sendControl, meta ? T("Im Notizchat senden") : T("Nachricht senden"));
+            }
             if (!answered)
             {
                 timeline?.Children.Remove(waiting);
+                if (!meta && chatWelcome is not null) chatWelcome.Visibility = Visibility.Visible;
+                if (draftState != null && picture != null)
+                {
+                    draftState.Picture = picture;
+                    updateImagePreview?.Invoke();
+                }
                 editor.Text = originalText;
                 editor.Select(selectionStart, selectionLength);
+                editor.Focus();
             }
+            UpdateSubmitButtons();
+            CompleteDeferredClose();
         }
 
         bool AtTail() => scrollMotion?.IsAtEnd ??
@@ -754,49 +886,107 @@ public partial class MainWindow : Window
             var followTail = AtTail();
             answer.Update(text, complete);
             if (!answer.HasText) return;
-            live.Visibility = Visibility.Collapsed;
-            answer.View.Visibility = Visibility.Visible;
+            if (indicator.Parent is not null)
+            {
+                answerPanel.Children.Remove(indicator);
+                Say("");
+                answer.View.Visibility = Visibility.Visible;
+            }
             if (followTail) FollowTail();
         }
     }
 
-    private static string Limit(string value, int size) => value.Length <= size ? value : value[..size] + "…";
+    private void CompleteDeferredClose()
+    {
+        if (!closeAfterOperation || Busy || dailyOperation != null) return;
+        closeAfterOperation = false;
+        _ = Dispatcher.InvokeAsync(Close);
+    }
+
+    private static string Limit(string value, int size)
+    {
+        if (value.Length <= size) return value;
+        if (size > 0 && char.IsHighSurrogate(value[size - 1])) size--;
+        return value[..size].TrimEnd() + "…";
+    }
 
     private void DeleteWorkspace(Workspace item)
     {
-        if (Busy || MessageBox.Show(this, $"Delete the workspace {item.Name} and its local documents, chats, and study progress?",
-                "Delete workspace", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (Busy || !Confirm(T("Delete workspace"),
+                (GermanUi ? $"«{item.Name}» mit allen lokalen Unterlagen, Chats, Notizen und Ergebnissen endgültig löschen? Originaldateien ausserhalb der App bleiben erhalten." :
+            $"Permanently delete “{item.Name}” and all its local materials, chats, notes and study records? Original documents outside this app are kept.") + " " + T("Saved ZIP backups are kept."),
+                T("Delete workspace")) || !AllowLeaveSettings()) return;
         try
         {
-            store.DeleteWorkspace(item);
-            workspace = store.Data.Workspaces.FirstOrDefault();
-            chat = workspace?.Chats.LastOrDefault();
+            var removedAllFiles = store.DeleteWorkspace(item);
+            dailyDates.Remove(item.Id);
+            backupErrors.Remove(item.Id);
+            skippedBackups.Remove(item.Id);
+            CheckDailyCopies(restart: true);
+            sessions.Remove(item);
+            if (workspace == item)
+            {
+                workspace = store.Data.Workspaces.FirstOrDefault();
+                chat = workspace is null ? null : Session(workspace).Selected;
+            }
             shownSource = null;
             showMeta = false;
             Navigate("Home");
+            if (!removedAllFiles) Say(T("Workspace removed. Some local files are still in use and could not be deleted."), true);
         }
         catch (Exception error) { Say(error.Message, true); }
     }
 
-    private void ExportWorkspace(Workspace item)
-    {
-        var dialog = new SaveFileDialog { Filter = "ZIP archive (*.zip)|*.zip", FileName = "Workspace.zip", InitialDirectory = Path.GetDirectoryName(store.StatePath) };
-        if (dialog.ShowDialog(this) != true) return;
-        try { store.Export(item, dialog.FileName); Say("Workspace exported as a ZIP file."); }
-        catch (Exception error) { Say("Could not export. " + error.Message, true); }
-    }
-
-    private void RestoreWorkspace()
+    private async void ExportWorkspace(Workspace item)
     {
         if (Busy) return;
-        var dialog = new OpenFileDialog { Filter = "Workspace backup (*.zip)|*.zip" };
+        var title = string.Concat(item.Name.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
+        var dialog = new SaveFileDialog
+        {
+            Filter = T("ZIP archive (*.zip)|*.zip"), DefaultExt = ".zip", AddExtension = true,
+            FileName = (title.Length == 0 ? T("Workspace") : title) + ".zip", InitialDirectory = Path.GetDirectoryName(store.StatePath)
+        };
         if (dialog.ShowDialog(this) != true) return;
+        var path = dialog.FileName;
+        if (await RunArchive(T("Exporting"), token => store.Export(item, path, token)))
+            Say(T("Workspace exported as a ZIP file."));
+    }
+
+    private async void RestoreWorkspace()
+    {
+        if (Busy) return;
+        var dialog = new OpenFileDialog { Filter = T("Workspace backup (*.zip)|*.zip") };
+        if (workspace is not null && Directory.Exists(store.BackupFolder(workspace.Id)))
+            dialog.InitialDirectory = store.BackupFolder(workspace.Id);
+        else if (Directory.Exists(store.BackupDirectory)) dialog.InitialDirectory = store.BackupDirectory;
+        if (dialog.ShowDialog(this) != true || !AllowLeaveSettings()) return;
+        var path = dialog.FileName;
+        Workspace? restored = null;
+        if (await RunArchive(T("Restoring"), token => restored = store.Restore(path, token)) &&
+            restored is not null && SelectWorkspace(restored))
+            Say(T("Workspace restored as a separate copy."));
+    }
+
+    private async Task<bool> RunArchive(string description, Action<CancellationToken> transfer)
+    {
+        if (Busy || !FlushNotes()) return false;
+        using var operation = new CancellationTokenSource();
+        fileOperation = operation;
+        PageHost.IsEnabled = Inspector.IsEnabled = false;
+        Say(GermanUi ? $"{description} läuft…  ·  Esc zum Abbrechen" : $"{description} workspace…  ·  Esc to cancel", ongoing: true);
         try
         {
-            var restored = store.Restore(dialog.FileName);
-            SelectWorkspace(restored);
-            Say("Workspace restored as a separate copy.");
+            await Task.Run(() => transfer(operation.Token), operation.Token);
+            return true;
         }
-        catch (Exception error) { Say("Could not restore. " + error.Message, true); }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { Say(T("Backup operation cancelled.")); }
+        catch (Exception error) { Say(GermanUi ? $"{description} fehlgeschlagen. {T(error.Message)}" : $"{description} failed. {error.Message}", true); }
+        finally
+        {
+            fileOperation = null;
+            PageHost.IsEnabled = Inspector.IsEnabled = true;
+            CompleteDeferredClose();
+        }
+        return false;
     }
 }
