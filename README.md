@@ -1,8 +1,22 @@
 # Nur Für Dich
 
-A Windows study app for IT apprentices. Bring your course files together, ask an optional AI tutor about a passage, then turn the answer into a flashcard. You can read documents, practise and take timed mock exams offline.
+**A local-first Windows study app for IT apprentices.** Open a course PDF, ask the optional AI tutor about a step you missed, then try a different example from memory. You can read, make flashcards and take a timed mock exam offline.
 
-[Download Alpha 1 for Windows x64](https://github.com/Minerunner135/NurFurDich/releases/tag/v0.4.0-alpha.1) · [What's new](CHANGELOG.md#040-alpha1) · [Privacy](PRIVACY.md)
+[**Download for Windows x64**](https://github.com/Minerunner135/NurFurDich/releases/tag/v0.4.0-alpha.1) · [Quick start](#quick-start) · [Study guide](docs/study-guide.md) · [Privacy](PRIVACY.md) · [What's new in 0.4.0 Alpha 1](CHANGELOG.md#040-alpha1)
+
+![The study chat explains how a /26 prefix leaves six host bits, links to page 1 of the subnetting handout and asks the learner to try /27.](docs/screenshots/tutor.png)
+
+*Captured in the Windows app with a fictional course and a prepared tutor conversation. [Try the lesson yourself.](docs/study-guide.md#try-the-networking-example)*
+
+<!-- Temporary maintainer note. Remove this callout after the review. -->
+> [!IMPORTANT]
+> **A temporary note for OpenAI’s Codex for Open Source reviewers**
+>
+> OpenAI reviews [maintainer applications and nominations](https://openai.com/form/codex-for-oss/) on a rolling basis. As the maintainer, I’m putting Nur Für Dich forward while it’s still in alpha, with few stars, issues or pull requests.
+>
+> **Why support a project this early?** When a student asks “Can you explain that more simply?”, the tutor should keep the source. When the student changes the subject, it should drop the old citation. Our [tests cover both cases](app/PdfTutorTests.cs#L108-L142). Other developers can adapt them today without a student’s files or a paid model call.
+>
+> I’d use **ChatGPT Pro and Codex** to turn reported failures into regression tests, review pull requests that change what leaves a learner’s device and check upgrades before release. The first public milestone would be a collection of lessons with expected citations and deliberately unanswerable questions, ready for other open-source tutors to use.
 
 ## Our philosophy
 
@@ -19,135 +33,95 @@ A Windows study app for IT apprentices. Bring your course files together, ask an
 
 ## Quick start
 
-You'll need an x64 PC running Windows 11 or Windows 10 version 2004 or later. The portable ZIP includes the .NET runtime.
+You'll need Windows 11 or Windows 10 version 2004 or later on an x64 PC. The portable ZIP includes the .NET runtime.
 
-1. Download `NurFurDich-v0.4.0-alpha.1-win-x64.zip` from the [release page](https://github.com/Minerunner135/NurFurDich/releases/tag/v0.4.0-alpha.1). This preview is unsigned. Check the download source and compare the ZIP's SHA-256 with `SHA256SUMS.txt` before opening it.
-2. Extract the ZIP into a new folder and run `NurFurDich.exe`. Choose **English** at first launch or in **Settings** to match this guide. The default interface mixes English navigation with a German study chat. A fully German interface is also available. Imported text keeps its original language.
-3. Select **Create workspace**, name your course and drag a PDF into **Materials**. Choose **Open reader** to start studying.
-
-**Upgrading from 0.3.0?** Close all running copies and back up your library first. Leave room for a working copy and a full backup. The first launch can take longer while the app copies and verifies your files. Continue in 0.4.0 after the switch. Changes made later in the older version stay in its separate library.
-
-## From a handout to a practice session
-
-Suppose you have a networking exam next week. Open the subnetting handout, highlight a worked example and write down the step you find confusing. With the [tutor connected](#tutor-and-source-access) and PDF search enabled, ask in **Study chat**:
-
-> How does the example on page 4 get from a /26 prefix to 64 addresses?
-
-Open the citation to check the calculation. Use the actions below the answer to copy it, save it to your notes or turn it into a flashcard. You can also write your own cards offline in **Study → Cards**.
-
-### Workspaces and materials
-
-**Overview** shows the current workspace and up to three others. Resume a recent chat, document, note or objective from the panels below. **Workspaces** lists every course. Use the three-dot menu on a card to rename, change the cover, export or delete a workspace.
-
-| Task | How it works |
-| --- | --- |
-| Import files | Drag PDF, DOCX or PPTX files into **Materials** or **Study chat**, or choose **Import files** in **Materials**. Import up to 12 files at once, each up to 40 MiB and 750 pages, sections or slides. The app copies files locally and skips duplicate content within a workspace. |
-| Read and organise | Use **Move to folder** to group files. Word and PowerPoint open as text by section or slide, without the original layout or images. |
-| Annotate and search | Select text in the preview to highlight it or add a comment. Search uses selectable text. You can view image-only scans without text recognition. Notes save automatically. Unsent chat drafts stay in memory while the app is open. |
-| Repair a missing copy | Saved text remains available. Import the identical file again to restore the local copy and keep citations intact. |
-
-### Learning objectives
-
-Open **Objectives** next to **Study chat**. A new workspace shows **Not generated yet**. Use **+** to add a goal yourself, or choose **Generate objectives** to review the files and confirm an analysis.
-
-1. **Find official objectives.** The app looks for explicitly listed goals first. It checks quotes against saved page text. Transcriptions from images depend on model recognition.
-2. **Connect the material.** A second pass links exercises and explanations to official goals. The tutor generates new goals only for material the existing list leaves uncovered.
-3. **Group by assessment.** Some courses label assessments **LB 1**, **LB 2** and so on. Explicit labels take priority. When several assessments exist, the app uses their descriptions to suggest where other goals belong. Courses without these labels get one list.
-
-Suggested assignments are marked. Use **⋮** to change a goal's assessment without losing the original wording or source links. A refresh keeps your corrections when the goal and assessment still match. Older lists use local clues such as theory and practical assessment descriptions. Ambiguous items remain **Unassigned**.
-
-The list keeps source details in the background. To explore a goal, enable **Document source search** and ask in **Study chat**, for example, “Explain objective 2 from LB 1.” The tutor can receive the matching goal and selected PDF passages.
-
-**When materials change**, use **Refresh** for a full analysis or **Analyse one file** to check a new file against saved evidence. Cancelling or encountering an error preserves the previous list. Removing a file clears its links and goals supported only by that file. Restoring a ZIP reconnects links to the restored copies.
+1. **Download** [the Alpha 1 ZIP](https://github.com/Minerunner135/NurFurDich/releases/download/v0.4.0-alpha.1/NurFurDich-v0.4.0-alpha.1-win-x64.zip). This preview is unsigned. Compare its SHA-256 with [the published checksum](https://github.com/Minerunner135/NurFurDich/releases/download/v0.4.0-alpha.1/SHA256SUMS.txt) before opening it.
+2. **Extract** the ZIP into a new folder and run `NurFurDich.exe`. Choose **English** to match the screenshots. You can change languages later in **Settings**.
+3. **Create a workspace** for one course. Drag a PDF into **Materials**, select the file and choose **Open reader**. You can start here without an account.
 
 <details>
-<summary>What objective analysis sends and how it is billed</summary>
+<summary>Upgrading from 0.3.0?</summary>
 
-Analysis uses [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) through your selected connection. The app checks access to `gpt-6.3-astra` first and stops if unavailable. Your chat model and chat sharing preferences stay unchanged.
-
-After confirmation, the app sends document names and text from the active workspace to OpenAI in batches, including Word and PowerPoint text. It also sends rendered images of selected pages, including scans and pages with substantial images. It excludes chats, drafts, notes and other workspaces.
-
-Analysis can require several paid requests. API mode uses the local monthly budget and estimates costs at the linked standard model rates. Plan mode uses the connected account's allowance.
+Close all running copies and back up your library first. Leave room for a working copy and a full backup. The first launch can take longer while the app copies and verifies your files. Continue in 0.4.0 after the switch. Changes made later in the older version stay in its separate library. See [library upgrades and recovery](docs/study-guide.md#local-files-and-recovery).
 
 </details>
 
-### Practice, cards and exams
+## From a handout to a practice session
 
-Open **Study** and choose an activity.
+Your networking exam is in five days. The handout says a `/26` subnet contains **64 addresses**. You remember the number. Can you work it out for a different prefix?
 
-| Section | What you can do |
-| --- | --- |
-| **Practice** | Start a skills check, follow guided practice or revisit a topic. The play button beside a goal opens it directly. Compare your answer with an offline checklist. Self-ratings guide later reviews. |
-| **Cards** | Write a question and answer. Reveal the answer, then rate your recall. Previous results and your rating set the next review for ten minutes, six hours or one to thirty days later. |
-| **Exams** | Record dates, duration, weight, allowed aids and an optional assessment label. The learning plan prioritises goals based on recent performance. |
-| **Memory** | Review study observations alongside the passages behind them. Suggestions and sharing are separate switches, both off by default. Up to 12 approved observations can accompany a tutor question. The notes chat stays separate. |
+### 1. Find the step you missed
 
-Tutor-generated exercises and corrections need PDF search and supporting passages. Review what will be sent before confirming. A goal reaches the secure level after three tutor checks scoring at least 80% across more than one day.
+In **Materials**, open the worked example. Highlight the line where the number first appears. With [the tutor connected](#tutor-and-source-access) and **Sources** on, ask *“How does the example on page 1 get from /26 to 64 addresses?”* Open the page link under the reply to check the explanation.
 
-Timed mock exams save answers as you work and lock them at the deadline, even after a restart. Mark your answers with the checklist. The practice grade is `1 + 5 × points earned / possible points`, rounded to one decimal. The weighted estimate uses the latest result for each graded exam. These grades are for practice only.
+![Materials with the original IPv4 subnetting handout open beside the course files.](docs/screenshots/materials.png)
+
+### 2. Change one detail
+
+Use the card action below the answer or write your own in **Study → Cards**. Try changing `/26` to `/27`. Work it out before revealing the back. Your rating determines when the card comes up again.
+
+![A flashcard reveals the answer for a /27 subnet and offers three review intervals.](docs/screenshots/review.png)
+
+### 3. Decide what to practise next
+
+Open **Objectives** to see which topics belong to each assessment. In this course, IPv4 is in **LB 1**. Routing and DNS can wait until **LB 2**. Start practice from a goal, or use **Study → Exams** to set a deadline and try a timed mock exam. The timer keeps running even if you close the app.
+
+<details>
+<summary>See the objectives and exam calendar</summary>
+
+![Two assessment groups separate IPv4 addressing from routing and DNS.](docs/screenshots/objectives.png)
+
+![The exam calendar shows dates, allowed aids, weights and actions for starting a study plan or mock exam.](docs/screenshots/exams.png)
+
+</details>
+
+[Workspace overview](docs/study-guide.md) · [Organise files](docs/study-guide.md#workspaces-and-materials) · [Generate objectives](docs/study-guide.md#learning-objectives) · [Practise and review](docs/study-guide.md#practice-cards-and-exams)
 
 ## Tutor and source access
 
-Open **Settings → Tutor → Connection**, choose a connection and select **Save settings**.
+To use the tutor, open **Settings → Tutor → Connection**, choose a supported ChatGPT plan or enter an OpenAI API key, then select **Save settings**. [Connection and cost guide](docs/study-guide.md#tutor-and-source-access)
 
-- **ChatGPT plan (Work & Codex)** — Select **Continue with ChatGPT**, sign in through your browser and choose an available model. The app stores the encrypted session separately from the library. [Plan usage guide](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)
-- **OpenAI API key** — Enter your key, model ID, token prices and monthly budget. The key goes into Windows Credential Manager. The app estimates costs from the prices you enter. [API pricing](https://openai.com/api/pricing/)
+| When you… | What happens |
+| --- | --- |
+| Read, take notes or review cards offline | The app works from your local library. |
+| Send a tutor request to OpenAI | The request includes your message and up to 100 previous messages from that chat. |
+| Turn on **Sources** | The app can send selected PDF passages from the active workspace. Source search starts off. |
+| Start a question with `/general` | You allow outside knowledge for one reply. A grey note marks its use. |
+| Confirm objective generation | A separate analysis can send document names, text and selected page images, even with chat source search off. |
 
-### Asking about a PDF
-
-You can chat, play games and plan your studies without sharing documents. Factual course questions require PDF evidence by default.
-
-Enable **Document source search** in **Settings → Privacy** or use the **Sources** control in **Study chat**. The switch starts off and applies to all workspaces. Each search stays within the active workspace.
-
-- **What gets searched?** The app searches saved PDF text and can recognise scanned text locally using Windows. It sends selected passages to OpenAI. A short handout may fit in full. An overview of a long document uses samples. The built-in read-only MCP tool can search again. **Test MCP connection** checks the local server without sending a tutor request.
-- **What context is included?** The question and up to 100 previous messages from the same chat help the tutor interpret follow-ups. The notes chat uses its own history and excludes the notes editor unless you quote it.
-- **How are sources checked?** The app compares supporting quotes for each section with the supplied passages. If evidence is missing, it asks for a page or keyword. If a follow-up is misunderstood, name the topic or page. Always check important interpretations against the original.
-- **Can I ask for outside knowledge?** Start with `/general`, for example `/general Explain DNS using an everyday analogy.` Permission lasts for one reply. With sharing on, the app still searches available PDFs. A grey note flags unverified outside information.
-
-### Chat controls
-
-Pin a chat from its three-dot menu. Right-click a question to edit it in a separate variant. Regenerating an answer preserves the original chat too.
-
-Attach one PNG or JPEG to a text question with the paperclip or paste it from the clipboard. The image goes with that question only. History retains the text. Reattach the image if a variant needs it.
-
-The reader renders common LaTeX expressions locally, including fractions, roots and powers. Unsupported expressions remain visible as text.
-
-### API budget
-
-**Settings → Tutor** separates estimated usage from reservations for requests with unknown final costs. Both count towards this library's local limit for the current UTC month.
-
-To reconcile an interrupted request, check the provider's usage records, select **Review reservations…** and enter the verified cost in USD. Enter zero only if you confirmed there was no charge. This updates the local estimate only. Older imported charges retain their original values.
+For factual course questions, the tutor normally needs evidence from your PDFs. The app checks quotations against the supplied text. **A matching quote can still be misinterpreted.** Open the cited page before relying on the answer.
 
 ## Local files and recovery
 
-### Find your library
+**Settings → Privacy** shows where your library lives. **Settings → Backups** can export a workspace or keep up to three daily copies. Your documents and ZIP backups are readable files. Check whether your Windows folders sync to the cloud.
 
-Open **Settings → Privacy** to see the active folder. On first launch the app creates `NurFurDich-Data\v2` in Windows Documents, with a fallback under `%LOCALAPPDATA%`. If it finds more than one library it can ask which to open. Compare the paths, dates and workspace counts. If a drive is missing, reconnect it and wait for sync before retrying.
+[What stays on your device](PRIVACY.md) · [Restore a workspace](docs/study-guide.md#back-up-and-restore-a-workspace) · [Recover conflicting edits](docs/study-guide.md#recover-conflicting-edits)
 
-An upgrade keeps the previous library intact. Allow space for a new working copy and a complete backup. The new folder contains `Before-upgrade-*.zip` and `Upgrade.txt`. Follow that file to recover a whole library. The **Restore ZIP** action below imports a single workspace.
+## Our vision for open-source tutoring
 
-`Workspaces.json` stores chats, notes and extracted text. Imported files live under `PDF` and `Documents`, with study observations under `Memory`. Renaming or removing materials leaves external originals intact.
+Our ambition is to make Nur Für Dich a reference implementation for open-source tutoring. An apprentice should be able to graduate, keep the entire library and still study from it years later. A teacher should be able to challenge a wrong answer with a single page. A developer building a different tutor should be able to reuse that same page to catch the bug before release.
 
-### Recover conflicting edits
+| Question | What you can inspect today | What we want to build next |
+| --- | --- | --- |
+| Can the tutor find one fact near the end of a 750-page manual? | [Long-document and follow-up tests](app/PdfTutorTests.cs) | A public set of lessons with expected pages, including questions the material cannot answer. |
+| What if a learner turns off memory while a reply is on its way? | [Tests for changes in consent](app/MemoryConflictTests.cs) | Reusable examples that show exactly what a tutor request includes and omits. |
+| Can an apprentice recover a semester of work after an interrupted upgrade? | [Library migration tests](app/StorageMigrationTests.cs) | A repeatable upgrade and recovery check for every supported release. |
 
-If the library changes on another device while the app is open, local edits are saved in `Conflicts`. Reopen the app, choose **Settings → Backups → Review copies…** and select the saved file and workspace. **Restore as copy** adds a separate workspace with memory sharing disabled. Relink missing originals in **Materials**.
+## Contributing
 
-### Back up and restore a workspace
+**A one-page example can be more useful than a long bug report.** If a citation goes to the wrong page, [open an issue](https://github.com/Minerunner135/NurFurDich/issues) with the app version, a made-up passage, your question and the page you expected. Leave out real coursework, personal details, credentials and library backups.
 
-**Settings → Backups** exports a workspace with its original files, memory entries, comments and study results. The ZIP contains study content in readable form. It excludes the API key, sign-in session and unsent drafts. **Restore ZIP** in Overview or Workspaces imports a separate copy, checks document hashes and adds a suffix if its name is already taken. Restored workspaces start with automatic backups and memory sharing disabled.
-
-Optional **Back up daily** keeps up to three daily ZIPs in the data folder for the selected workspace. The app checks on startup, when enabled and hourly while open. It reports damaged, locked or unrecognised files and uses a different slot when available. Check those files before moving them to a safe location. Existing ZIPs remain after disabling the option or removing the workspace. See [how the app handles study data](PRIVACY.md).
-
-### If the app cannot open your library
-
-If the library is locked, release the lock or let synchronisation finish and choose **Try again**. If the file is damaged, **Choose ZIP backup…** and **Restore workspace** start a new library from one backup after confirmation. This resets tutor settings. The original file is retained as `Workspaces-unreadable-*.json` beside the existing PDF copies.
+For a first code contribution, try reproducing the failure in [the tutor tests](app/PdfTutorTests.cs). Include the smallest fix you can and describe what you ran in your pull request. [Project and publication rules](AGENTS.md)
 
 ## Build and check the source
 
 Install the .NET 10 SDK on Windows. Run the following commands from the repository root in PowerShell.
 
 ```powershell
-dotnet publish app/NurFurDich.csproj -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o .build/publish
+dotnet publish app/NurFurDich.csproj -c Release -r win-x64 --self-contained true `
+  -p:RestoreLockedMode=true -p:PublishSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+  -p:DebugType=None -p:DebugSymbols=false -o .build/publish
 .\tests\Test-NurFurDich.ps1 -Executable .\.build\publish\NurFurDich.exe
 ```
 
